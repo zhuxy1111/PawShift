@@ -391,4 +391,68 @@ do {
     check(PetStore(defaults: defaults, now: time(7)).accessory(for: .collie) == .none, "Removing the accessory persists")
 }
 
+// Generated pets have portable identities and independent interactions alongside the original six.
+do {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent("PawShiftCustom-\(UUID().uuidString)", isDirectory: true)
+    defer { try? files.removeItem(at: root) }
+    try files.createDirectory(at: root, withIntermediateDirectories: true)
+    let photo = root.appendingPathComponent("input.png")
+    try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGOY2eGyavcZBggFADBEBy13pxQZAAAAAElFTkSuQmCC")!.write(to: photo)
+    let library = CustomPetLibrary(dataDirectory: root)
+    let first = try library.create(name: "  Patch  ", species: .cat, source: photo)
+    let second = try library.create(name: "Patch", species: .cat, source: photo)
+    let dog = try library.create(name: "余小花", species: .dog, source: photo)
+    check(first != second && library.pets.count == 3, "Two cats with the same name have independent IDs")
+    check(first.isCustom && first.species == .cat && dog.species == .dog, "Custom identity remembers species")
+    check(PetID(rawValue: first.rawValue) == first && PetID(rawValue: "cat-../escape") == nil, "Portable IDs are canonical and safe for directory names")
+    check(library.name(for: first) == "Patch" && library.image(for: first) != nil, "Pet is registered with a name and render input")
+    let reloaded = CustomPetLibrary(dataDirectory: root)
+    check(Set(reloaded.pets) == Set([first, second, dog]) && reloaded.name(for: dog) == "余小花", "Pet folders and Unicode names survive restart")
+    let recordFile = root.appendingPathComponent("CustomPets/\(first.rawValue)/pet.json")
+    let record = try JSONSerialization.jsonObject(with: Data(contentsOf: recordFile)) as! [String: String]
+    check(record == ["id": first.rawValue, "name": "Patch", "species": "cat"], "Metadata matches the cross-platform schema")
+    check(library.image(for: .whiteCat) == nil && library.name(for: .whiteCat) == "Mochi", "Original crew keeps its artwork and names")
+    do {
+        _ = try library.create(name: "Invalid", species: .dog, source: root.appendingPathComponent("missing.jpg"))
+        check(false, "Invalid image must fail")
+    } catch { check(library.pets.count == 3, "Failed imports leave the roster intact") }
+    let folders = try files.contentsOfDirectory(atPath: root.appendingPathComponent("CustomPets").path)
+    check(folders.count == 3, "Failed imports leave no partial or staged directory")
+    let legacy = root.appendingPathComponent("Portraits")
+    try files.createDirectory(at: legacy, withIntermediateDirectories: true)
+    try files.copyItem(at: photo, to: legacy.appendingPathComponent("whiteCat.png"))
+    let migrated = CustomPetLibrary(dataDirectory: root)
+    let formerPhoto = PetID(rawValue: "cat-00000000-0000-4000-8000-000000000001")!
+    check(migrated.pets.count == 4 && migrated.name(for: formerPhoto) == "Mochi Junior", "Legacy portrait becomes a separate named roster pet")
+    check(CustomPetLibrary(dataDirectory: root).pets.count == 4, "Repeated launches do not duplicate migrated pets")
+    let (store, defaults) = freshStore()
+    store.requestSwitch(to: first, now: epoch)
+    check(store.transition?.kind == .sameSpecies, "Original cat greets generated cat")
+    store.update(now: time(5))
+    store.requestSwitch(to: dog, now: time(6))
+    store.update(now: time(11))
+    check(store.currentID == dog && store.recoveryDates[first] == time(10_808), "Generated dog gives only generated cat an injury")
+    check(store.recoveryDates[second] == nil && store.recoveryDates[.whiteCat] == nil, "Other cats remain healthy")
+    for _ in 0..<20 { store.pat(first, now: time(12)) }
+    store.setAccessory(.tie, for: first)
+    let reopened = PetStore(defaults: defaults, now: time(14))
+    check(reopened.affinity(for: first) == 100 && reopened.accessory(for: first) == .tie, "Custom pet outfit and affinity survive restart")
+    check(reopened.affinity(for: second) == 0 && reopened.affinity(for: .whiteCat) == 0, "Independent affection for similarly named and stock cats")
+    reopened.requestSwitch(to: first, now: time(15))
+    reopened.update(now: time(20))
+    check(reopened.currentID == first && reopened.recoveryDates[first] != nil, "Healing generated cat can return normally")
+    let missing = PetStore(defaults: defaults, now: time(21), isAvailable: { $0 != first })
+    check(missing.currentID == .whiteCat && missing.rosterNotice != nil, "An orphaned current pet is replaced with an available pet")
+    check(missing.affinity(for: first) == 100 && missing.accessory(for: first) == .tie, "Missing portrait folders do not erase pet progress")
+    missing.autoReturn = true
+    missing.update(now: time(20_000))
+    check(missing.currentID == .whiteCat, "Auto-return cannot activate a missing pet")
+    let restored = PetStore(defaults: defaults, now: time(20_001))
+    restored.requestSwitch(to: dog, now: time(20_002))
+    let interrupted = PetStore(defaults: defaults, now: time(20_008), isAvailable: { $0 != dog })
+    check(interrupted.currentID == .whiteCat && interrupted.transition == nil, "A handover to an unavailable pet is cancelled across restart")
+    check(interrupted.recoveryDates[.whiteCat] == nil, "Missing dog cannot inflict an offline injury")
+}
+
 print("PASS: \(assertionCount) checks — handoffs, pats, healing, affinity, accessories and persistence")

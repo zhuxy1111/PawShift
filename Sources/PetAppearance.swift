@@ -45,6 +45,14 @@ final class PetPortraitLibrary {
 
     @discardableResult
     func importPhoto(from source: URL, for pet: PetID) throws -> NSImage {
+        let image = try Self.normalizePhoto(from: source, to: file(for: pet))
+        images[pet] = image
+        checked.insert(pet)
+        return image
+    }
+
+    @discardableResult
+    static func normalizePhoto(from source: URL, to destination: URL) throws -> NSImage {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let options: [CFString: Any] = [
@@ -74,12 +82,9 @@ final class PetPortraitLibrary {
         else { throw PhotoError.conversion }
         CGImageDestinationAddImage(output, cropped, nil)
         guard CGImageDestinationFinalize(output) else { throw PhotoError.conversion }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try (data as Data).write(to: file(for: pet), options: .atomic)
-        let image = NSImage(cgImage: cropped, size: NSSize(width: width, height: height))
-        images[pet] = image
-        checked.insert(pet)
-        return image
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try (data as Data).write(to: destination, options: .atomic)
+        return NSImage(cgImage: cropped, size: NSSize(width: width, height: height))
     }
 
     func removePhoto(for pet: PetID) throws {

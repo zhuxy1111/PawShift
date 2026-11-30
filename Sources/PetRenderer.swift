@@ -53,11 +53,12 @@ struct PetRenderer {
             context.translateBy(x: 240, y: 0)
             context.scaleBy(x: -1, y: 1)
         }
-        let p = palette(appearance)
+        let design = portrait.flatMap(GeneratedPetDesign.forImage)
+        let p = palette(appearance, design: design)
         // Small pencil scuffs anchor the doodle, rather than a polished drop shadow.
         stroke([(59, 233), (96, 235), (150, 234), (184, 235)], color(0x514958, 0.18), width: 1.4)
         stroke([(74, 239), (113, 237), (167, 239)], color(0x514958, 0.12), width: 1.1)
-        tail(appearance, palette: p, time: pose.time)
+        tail(appearance, palette: p, time: pose.time, coat: design?.tail)
 
         let body = rounded(73, 137, 96, 87, 39)
         gradient(body, top: p.light, bottom: p.shade, outline: p.outline)
@@ -76,21 +77,31 @@ struct PetRenderer {
         context.saveGState()
         // Breathing moves the head by less than a pixel, preserving eye hit areas.
         context.translateBy(x: 0, y: CGFloat(sin(pose.time * 2.1)) * 0.75)
-        ears(appearance, palette: p)
-        head(appearance, palette: p, portrait: portrait)
-        doodleFur(appearance, palette: p)
-        face(appearance, palette: p, pose: pose, hasPortrait: portrait != nil)
+        if let design {
+            generatedEars(appearance, palette: p, design: design)
+        } else {
+            ears(appearance, palette: p)
+        }
+        head(appearance, palette: p, design: design)
+        doodleFur(design == nil ? appearance : appearance.isCat ? .whiteCat : .samoyed, palette: p)
+        face(appearance, palette: p, pose: pose)
         context.restoreGState()
 
         neckwear(accessory)
         keyboard(pose)
-        frontPaws(appearance, palette: p, pose: pose)
+        frontPaws(appearance, palette: p, pose: pose, design: design)
         if pose.happy { happyEffects(time: pose.time) }
         if pose.greeting > 0.01 { greetingEffects(pose.greeting) }
         context.restoreGState()
     }
 
-    private static func palette(_ kind: PetAppearance) -> Palette {
+    private static func palette(_ kind: PetAppearance, design: GeneratedPetDesign?) -> Palette {
+        if let d = design {
+            let ink = d.fur.blended(withFraction: 0.58, of: color(0x37313C)) ?? color(0x473F45)
+            return Palette(fur: d.fur, light: d.fur.blended(withFraction: 0.15, of: color(0xFFFBEE)) ?? d.fur,
+                           shade: d.fur.blended(withFraction: 0.16, of: ink) ?? d.fur, outline: ink,
+                           muzzle: d.muzzle, eye: d.iris ?? color(kind.isCat ? 0xABAA7B : 0x9A7659), collar: color(0xB79DC6))
+        }
         switch kind {
         case .whiteCat:
             return Palette(fur: color(0xF7F4EF), light: color(0xFFFEFA), shade: color(0xDDD9D4), outline: color(0x8E8587), muzzle: color(0xFFFFFF), eye: color(0x7EAD9D), collar: color(0xB59BD3))
@@ -107,7 +118,7 @@ struct PetRenderer {
         }
     }
 
-    private static func tail(_ kind: PetAppearance, palette p: Palette, time: Double) {
+    private static func tail(_ kind: PetAppearance, palette p: Palette, time: Double, coat: NSColor?) {
         let wag = CGFloat(sin(time * (kind.isCat ? 1.7 : 4.0))) * (kind.isCat ? 4 : 7)
         let path = NSBezierPath()
         if kind.isCat {
@@ -117,20 +128,57 @@ struct PetRenderer {
             path.lineWidth = 17
             path.lineCapStyle = .round
             p.outline.setStroke(); path.stroke()
-            path.lineWidth = 13; p.fur.setStroke(); path.stroke()
+            path.lineWidth = 13; (coat ?? p.fur).setStroke(); path.stroke()
         } else if kind == .samoyed {
             path.move(to: CGPoint(x: 165, y: 199))
             path.curve(to: CGPoint(x: 194 + wag, y: 164), controlPoint1: CGPoint(x: 215, y: 210), controlPoint2: CGPoint(x: 221 + wag, y: 166))
             path.curve(to: CGPoint(x: 185, y: 184), controlPoint1: CGPoint(x: 176, y: 155), controlPoint2: CGPoint(x: 173, y: 176))
             path.lineCapStyle = .round; path.lineWidth = 22; p.outline.setStroke(); path.stroke()
-            path.lineWidth = 18; p.light.setStroke(); path.stroke()
+            path.lineWidth = 18; (coat ?? p.light).setStroke(); path.stroke()
         } else {
             path.move(to: CGPoint(x: 160, y: 203))
             path.curve(to: CGPoint(x: 207 + wag, y: 168), controlPoint1: CGPoint(x: 188, y: 208), controlPoint2: CGPoint(x: 211 + wag, y: 190))
             path.curve(to: CGPoint(x: 181, y: 183), controlPoint1: CGPoint(x: 195 + wag, y: 179), controlPoint2: CGPoint(x: 190, y: 174))
             path.close()
-            fill(path, p.fur, outline: p.outline, line: 1.8)
+            fill(path, coat ?? p.fur, outline: p.outline, line: 1.8)
             if kind == .collie { ellipse(198 + wag, 168, 12, 13, color: p.muzzle) }
+        }
+    }
+
+    private static func generatedEars(_ kind: PetAppearance, palette p: Palette, design: GeneratedPetDesign) {
+        for (index, ear) in design.ears.enumerated() {
+            let fur = index == 0 ? design.leftEar : design.rightEar
+            NSGraphicsContext.saveGraphicsState()
+            let t = NSAffineTransform()
+            t.translateX(by: index == 0 ? 72 : 168, yBy: 75)
+            if index == 1 { t.scaleX(by: -1, yBy: 1) }
+            t.rotate(byDegrees: index == 0 ? ear.tilt : -ear.tilt)
+            t.scaleX(by: design.foreheadWidth, yBy: ear.height)
+            t.concat()
+            if kind.isCat || ear.pointed {
+                let outline = shape { q in
+                    q.move(to: CGPoint(x: -19, y: 15))
+                    q.curve(to: CGPoint(x: -11, y: -45), controlPoint1: CGPoint(x: -22, y: 3), controlPoint2: CGPoint(x: -20, y: -49))
+                    q.curve(to: CGPoint(x: 28, y: -13), controlPoint1: CGPoint(x: -3, y: -42), controlPoint2: CGPoint(x: 16, y: -23))
+                    q.close()
+                }
+                fill(outline, fur, outline: p.outline, line: 1.9)
+                let inside = shape { q in
+                    q.move(to: CGPoint(x: -12,y: -7)); q.line(to: CGPoint(x: -11,y: -33))
+                    q.curve(to: CGPoint(x: 12,y: -14),controlPoint1: CGPoint(x: 0,y:-26),controlPoint2: CGPoint(x:8,y:-21)); q.close()
+                }
+                fill(inside, fur.blended(withFraction: 0.44, of: color(0xDE999F)) ?? fur)
+            } else {
+                let flap = shape { q in
+                    q.move(to: CGPoint(x: 8, y: -13))
+                    q.curve(to: CGPoint(x: -28, y: 13), controlPoint1: CGPoint(x: -16, y: -26), controlPoint2: CGPoint(x: -24, y: -10))
+                    q.curve(to: CGPoint(x: -28, y: 63), controlPoint1: CGPoint(x: -34, y: 35), controlPoint2: CGPoint(x: -39, y: 58))
+                    q.curve(to: CGPoint(x: 7, y: 14), controlPoint1: CGPoint(x: -11, y: 76), controlPoint2: CGPoint(x: -1, y: 40)); q.close()
+                }
+                fill(flap, fur, outline: p.outline, line: 1.9)
+                stroke([(-19,14),(-23,32),(-21,30),(-25,46)], p.outline.withAlphaComponent(0.63), width: 1.2)
+            }
+            NSGraphicsContext.restoreGraphicsState()
         }
     }
 
@@ -184,7 +232,7 @@ struct PetRenderer {
         }
     }
 
-    private static func head(_ kind: PetAppearance, palette p: Palette, portrait: NSImage?) {
+    private static func head(_ kind: PetAppearance, palette p: Palette, design: GeneratedPetDesign?) {
         let h = shape { q in
             q.move(to: CGPoint(x: 52, y: 94))
             q.curve(to: CGPoint(x: 118, y: 49), controlPoint1: CGPoint(x: 58, y: 63), controlPoint2: CGPoint(x: 82, y: 42))
@@ -197,21 +245,40 @@ struct PetRenderer {
             q.curve(to: CGPoint(x: 52, y: 94), controlPoint1: CGPoint(x: 43, y: 113), controlPoint2: CGPoint(x: 48, y: 105))
             q.close()
         }
-        gradient(h, top: p.light, bottom: p.fur, outline: p.outline)
-        if let portrait {
+        if let design {
+            // Transform the upper head and lower jaw separately to retain the silhouette evidence.
+            var points = [NSPoint](repeating: .zero, count: 3)
+            let custom = shape { path in
+                for i in 0..<h.elementCount {
+                    let element = h.element(at: i, associatedPoints: &points)
+                    func adjusted(_ pt: CGPoint) -> CGPoint {
+                        let lower = min(1, max(0, (pt.y - 75) / 70))
+                        let width = design.foreheadWidth + lower * (design.jawWidth - design.foreheadWidth)
+                        return CGPoint(x: 120 + (pt.x - 120) * width, y: 103 + (pt.y - 103) * design.faceHeight)
+                    }
+                    switch element {
+                    case .moveTo: path.move(to: adjusted(points[0]))
+                    case .lineTo: path.line(to: adjusted(points[0]))
+                    case .curveTo: path.curve(to: adjusted(points[2]), controlPoint1: adjusted(points[0]), controlPoint2: adjusted(points[1]))
+                    case .closePath: path.close()
+                    default: break
+                    }
+                }
+            }
+            gradient(custom, top: p.fur, bottom: p.fur, outline: p.outline)
             NSGraphicsContext.saveGraphicsState()
-            h.addClip()
-            let bounds = h.bounds
-            let scale = max(bounds.width / portrait.size.width, bounds.height / portrait.size.height)
-            let size = CGSize(width: portrait.size.width * scale, height: portrait.size.height * scale)
-            let rect = CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-                              width: size.width, height: size.height)
-            portrait.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1,
-                          respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+            custom.addClip()
+            let bounds = custom.bounds
+            let t = NSAffineTransform()
+            t.translateX(by: bounds.minX, yBy: bounds.minY)
+            t.scaleX(by: bounds.width, yBy: bounds.height)
+            t.concat()
+            for patch in design.patches { patch.color.setFill(); patch.shape.fill() }
             NSGraphicsContext.restoreGraphicsState()
-            sketchOutline(h, color: p.outline, width: 2.1)
+            sketchOutline(custom, color: p.outline, width: 2.1)
             return
         }
+        gradient(h, top: p.light, bottom: p.fur, outline: p.outline)
         if kind == .samoyed {
             // Side tufts and forehead fluff identify the Samoyed silhouette.
             let fluff = shape { q in
@@ -280,23 +347,18 @@ struct PetRenderer {
         }
     }
 
-    private static func face(_ kind: PetAppearance, palette p: Palette, pose: PetPose, hasPortrait: Bool) {
+    private static func face(_ kind: PetAppearance, palette p: Palette, pose: PetPose) {
         let dark = color(kind == .blackCat ? 0x171720 : 0x33313B)
-        if !hasPortrait {
-            if !kind.isCat {
-                ellipse(88, 116, 64, 35, color: p.muzzle)
-            } else {
-                ellipse(99, 118, 27, 24, color: p.muzzle)
-                ellipse(114, 118, 27, 24, color: p.muzzle)
-            }
+        if !kind.isCat {
+            ellipse(88, 116, 64, 35, color: p.muzzle)
+        } else {
+            ellipse(99, 118, 27, 24, color: p.muzzle)
+            ellipse(114, 118, 27, 24, color: p.muzzle)
         }
         let blink = pose.time.truncatingRemainder(dividingBy: 5.1) > 4.96
         let closed = pose.happy || blink
         for x: CGFloat in [87, 153] {
             if closed {
-                if hasPortrait {
-                    ellipse(x - 14, 94, 28, 23, color: p.light.withAlphaComponent(0.88))
-                }
                 let smile = NSBezierPath()
                 smile.move(to: CGPoint(x: x - 11, y: 108))
                 smile.curve(to: CGPoint(x: x + 11, y: 108), controlPoint1: CGPoint(x: x - 6, y: pose.happy ? 97 : 113), controlPoint2: CGPoint(x: x + 6, y: pose.happy ? 97 : 113))
@@ -432,7 +494,7 @@ struct PetRenderer {
         ellipse(180, 224, 3, 2, color: active ? color(0x8FC9AC) : color(0xCBC0D9))
     }
 
-    private static func frontPaws(_ kind: PetAppearance, palette p: Palette, pose: PetPose) {
+    private static func frontPaws(_ kind: PetAppearance, palette p: Palette, pose: PetPose, design: GeneratedPetDesign?) {
         let active = pose.typing >= 0 && pose.typing < 0.65
         let tap = active ? sin(pose.typing * 31) * exp(-pose.typing * 2.8) : 0
         let greet = CGFloat(max(0, min(1, pose.greeting)))
@@ -449,8 +511,8 @@ struct PetRenderer {
                 q.curve(to: CGPoint(x: x + slide + 2, y: 202 - raised + lift), controlPoint1: CGPoint(x: x + slide + 31, y: 208 - raised + lift), controlPoint2: CGPoint(x: x + slide - 2, y: 212 - raised + lift))
                 q.curve(to: CGPoint(x: x + 6, y: 169), controlPoint1: CGPoint(x: x + slide - 5, y: 192 - raised + lift), controlPoint2: CGPoint(x: x, y: 180)); q.close()
             }
-            let pawColor = kind == .collie ? p.muzzle : p.fur
-            gradient(arm, top: pawColor, bottom: kind == .collie ? color(0xE5E3DF) : p.shade, outline: p.outline)
+            let pawColor = design.map { isRight ? $0.rightPaw : $0.leftPaw } ?? (kind == .collie ? p.muzzle : p.fur)
+            gradient(arm, top: pawColor, bottom: design == nil && kind == .collie ? color(0xE5E3DF) : p.shade, outline: p.outline)
             let pawX = x + slide
             let pawY = 196 - raised + lift
             if raised > 12 {

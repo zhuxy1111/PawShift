@@ -83,8 +83,8 @@ final class PetCanvas: NSView {
                 let point = convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
                 pose.gaze = CGPoint(x: max(-1, min(1, (point.x / c.scale - actor.rect.midX) / 180)), y: max(-1, min(1, (point.y / c.scale - actor.rect.minY - 105) / 180)))
             }
-            PetRenderer.draw(PetAppearance(rawValue: actor.id.rawValue)!, in: actor.rect, pose: pose,
-                             portrait: c.portraits.image(for: actor.id), accessory: c.store.accessory(for: actor.id))
+            PetRenderer.draw(PetAppearance(rawValue: actor.id.artworkID)!, in: actor.rect, pose: pose,
+                             portrait: c.customPets.image(for: actor.id), accessory: c.store.accessory(for: actor.id))
         }
 
         if let tr = c.store.transition {
@@ -100,7 +100,7 @@ final class PetCanvas: NSView {
             drawBubble(text, centerX: 320, y: 16)
         } else {
             if let bubble = c.currentBubble { drawBubble(bubble, centerX: 320, y: 20) }
-            drawName(c.activePet.name, injured: c.store.remainingRecovery(for: c.activePet, now: date) > 0)
+            drawName(c.name(for: c.activePet), injured: c.store.remainingRecovery(for: c.activePet, now: date) > 0)
         }
         ctx.restoreGState()
     }
@@ -193,11 +193,12 @@ final class PetCanvas: NSView {
     }
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()
-        for pet in PetID.allCases {
-            let left = controller?.store.remainingRecovery(for: pet, now: Date()) ?? 0
-            let item = NSMenuItem(title: "\(pet.name) · \(pet.subtitle)\(left > 0 ? " (healing)" : "")", action: #selector(pick(_:)), keyEquivalent: "")
+        guard let controller else { return }
+        for pet in controller.roster {
+            let left = controller.store.remainingRecovery(for: pet, now: Date())
+            let item = NSMenuItem(title: "\(controller.name(for: pet)) · \(pet.subtitle)\(left > 0 ? " (healing)" : "")", action: #selector(pick(_:)), keyEquivalent: "")
             item.target = self; item.representedObject = pet.rawValue
-            item.state = controller?.activePet == pet ? .on : .off
+            item.state = controller.activePet == pet ? .on : .off
             menu.addItem(item)
         }
         menu.addItem(NSMenuItem.separator())

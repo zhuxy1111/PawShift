@@ -1,10 +1,10 @@
-# PawShift 1.2.0
+# PawShift 1.3.0
 
 Six scruffy little desktop companions, drawn in code. English interface, handwritten lettering, a lavender clubhouse, and transparent native desktop windows for macOS and Windows.
 
 Working hard (or hardly working)? Either way, your desk buddy is here.
 
-[Download PawShift for Mac or Windows](https://pawshift-pet-downloads.zhuxy.chatgpt.site/). Choose your platform, extract the ZIP, then open the START file for your computer. Both editions include the same six pets. If you enjoy the project, [give PawShift a Star on GitHub](https://github.com/zhuxy1111/PawShift).
+[Download PawShift for Mac or Windows](https://pawshift-pet-downloads.zhuxy.chatgpt.site/). Choose your platform, extract the ZIP, then open the START file for your computer. Both editions include six starter pets and a local photo-to-doodle creator. If you enjoy the project, [give PawShift a Star on GitHub](https://github.com/zhuxy1111/PawShift).
 
 ## Start from your drive
 
@@ -18,7 +18,7 @@ The Mac build is universal: **Intel and Apple Silicon Macs running macOS 14 or l
 
 macOS and Windows use different double-click file formats, so each has its own clearly named START and STOP file. There is no single double-click binary that runs natively on both operating systems.
 
-Keep the entire folder together. Mac saves pet state in `Data/state.json` using the `.pawshift-portable` marker; Windows saves in `Data/windows-state.json`. State follows the drive between computers of the same OS. **Mac and Windows keep separate selections, healing timers, affinity and outfits. Both editions use the same portable portrait folder.** Mac window position, scale, and permissions remain specific to each Mac. Windows settings live with its state file. Quit PawShift before ejecting the drive.
+Keep the entire folder together. Mac saves pet state in `Data/state.json` using the `.pawshift-portable` marker; Windows saves in `Data/windows-state.json`. State follows the drive between computers of the same OS. **Mac and Windows keep separate selections, healing timers, affinity and outfits. Both editions read the same portable custom-pet library.** Mac window position, scale, and permissions remain specific to each Mac. Windows settings live with its state file. Quit PawShift before ejecting the drive.
 
 ## Meet the crew
 
@@ -31,13 +31,17 @@ Keep the entire folder together. Mac saves pet state in `Data/state.json` using 
 | Snowball | White Samoyed |
 | Oreo | Black-and-white border collie |
 
-## Make a pet your own
+## Create a pet from a photo
 
-1. Choose a cat or dog in the clubhouse and open its customization controls. Pick a centered, front-facing JPG or PNG of your pet. PawShift fits the photo inside the doodle’s face. You can replace it or remove it to restore the original drawing.
-2. Give that pet a single pat on the eyes or body to earn **5 affinity points**. Each pet starts at **0** and keeps its own progress. A pat on an injured cat also takes five minutes off its recovery. Dog bops, typing, dragging and the double-click clubhouse shortcut earn no affinity.
-3. At **100 affinity** (**20 pats**), the **bow and necktie both unlock** for that pet. Pick one to wear, switch between them, or take it off. Dressing up keeps your earned points. More accessories are planned for a future release.
+1. Open the clubhouse and find the photo creator. Choose **Cat** or **Dog**, give your companion a name, and pick a front-facing JPG or PNG. A centered face, visible ears, and a simple background help the generator pick out the outline.
+2. PawShift samples the coat colors and the placement of light and dark patches, then draws a new character with its own head and ear silhouette. The doodle uses those colors on its body, paws and tail. It follows the cursor, closes its eyes, types and takes part in handovers. The generator runs on your device.
+3. Select your new pet’s card to bring it on duty. You can create multiple pets alongside the original six. Each starts with its own affinity and, for a cat, its own recovery timer.
 
-Portable copies keep a cropped copy of each photo in `Data/Portraits/`. Your original picture stays on your computer. When moving to a new release, quit PawShift and copy your existing `Data` folder into the new extracted folder to carry your photos, affinity, and outfits with you. A fresh installation starts with the six original pets.
+### Earn a bow or necktie
+
+Each single pat on a pet’s eyes or body adds **5 affinity**. At **100 affinity** (20 pats), both the bow and necktie unlock for that pet. Wear one at a time or take it off. A pat on an injured cat also shortens recovery by five minutes. More accessories are planned.
+
+Portable copies share custom pet names and photo inputs through `Data/CustomPets/`. Mac and Windows store affinity, accessories and healing separately. To upgrade, quit PawShift and copy your existing `Data` folder into the newly extracted folder before starting. On upgrade from 1.2, an existing face photo gets its own pet card while the starter regains its original drawing. Your source photo stays on your computer.
 
 ## Little rituals
 
@@ -75,7 +79,9 @@ Render the actual character artwork without taking a desktop screenshot:
 ## Source map
 
 - `Sources/PetModel.swift` — selection, handovers, recovery deadlines, affinity, equipped accessories and portable JSON persistence.
-- `Sources/PetAppearance.swift` — imports, crops, and stores local portraits.
+- `Sources/PetAppearance.swift` — normalizes front-facing photo input.
+- `Sources/GeneratedPetDesign.swift` — extracts a coat palette, marking shapes, cheek proportions and ear outlines for the animated renderer.
+- `Sources/CustomPetLibrary.swift` — creates the shared portable character folders and loads the custom roster.
 - `Sources/PetRenderer.swift` — vector doodles, expressions, tails, tapping paws and wounds.
 - `Sources/PetCanvas.swift` — arrivals, high-fives, bops, exits, mouse tracking and dragging.
 - `Sources/App.swift` — transparent window, event monitoring, menu bar and app lifecycle.
@@ -87,8 +93,8 @@ Render the actual character artwork without taking a desktop screenshot:
 
 ## Validation
 
-Mac: universal build completed; 150 state and persistence checks passed, covering repeated pats, repeated dog bops, immediate recovery and per-pet customization; the English clubhouse, both cross-species switch directions and the STOP command were exercised on this Mac. Full global typing still needs the user's Accessibility permission.
+Mac: universal build completed; 172 checks passed for handovers, healing, affinity, the custom roster and migration of older saves; the English clubhouse, both cross-species switch directions and the STOP command were exercised on this Mac. Full global typing still needs the user's Accessibility permission.
 
-Windows: the C# source compiled against .NET Framework 4.8 references and passed 55 model checks under Mono, including legacy saves, per-pet unlocks and accessory persistence. **This Mac has no Windows execution environment; the Windows app has not been runtime-tested here.** If Windows blocks launch or shows an error, preserve the error text so the cause can be diagnosed.
+Windows: the C# source compiled against .NET Framework 4.8 references and passed 76 model, drawing and migration checks under Mono. **This Mac has no Windows execution environment; the Windows app has not been runtime-tested here.** If Windows blocks launch or shows an error, preserve the error text so the cause can be diagnosed.
 
 Recovery uses the computer’s wall clock. Deliberately changing that clock changes the apparent remaining recovery time. The model tests cover the three-hour boundary using simulated dates; they do not require leaving the app open for three hours.

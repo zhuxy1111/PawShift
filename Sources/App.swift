@@ -1,15 +1,20 @@
 import Cocoa
 import SwiftUI
 import ApplicationServices
-import UniformTypeIdentifiers
 
 final class PetController: ObservableObject {
-    let portraits = PetPortraitLibrary(directory: PetPortraitLibrary.defaultDirectory())
-    let store: PetStore = {
+    let customPets: CustomPetLibrary
+    var roster: [PetID] { PetID.allCases + customPets.pets }
+    func name(for pet: PetID) -> String { customPets.name(for: pet) }
+    let store: PetStore
+    init() {
+        let library = CustomPetLibrary(dataDirectory: PetPortraitLibrary.defaultDirectory().deletingLastPathComponent())
+        customPets = library
         let folder = Bundle.main.bundleURL.deletingLastPathComponent()
         let portable = FileManager.default.fileExists(atPath: folder.appendingPathComponent(".pawshift-portable").path)
-        return PetStore(stateURL: portable ? folder.appendingPathComponent("Data/state.json") : nil)
-    }()
+        store = PetStore(stateURL: portable ? folder.appendingPathComponent("Data/state.json") : nil,
+                         isAvailable: { !$0.isCustom || library.image(for: $0) != nil })
+    }
     @Published var revision = 0
     @Published var notice = "Pick a little friend to share your workday."
     @Published var appearanceError: String?
@@ -39,7 +44,7 @@ final class PetController: ObservableObject {
     }
 
     func start() {
-        if let error = store.persistenceError { notice = error }
+        if let error = store.persistenceError ?? customPets.loadError ?? store.rosterNotice { notice = error }
         panel = PetPanel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 340), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -79,7 +84,7 @@ final class PetController: ObservableObject {
         if changed {
             revision += 1
             if previousTransition != nil && store.transition == nil {
-                notice = "\(activePet.name) is here for you. Tap those little eyes for a smile."
+                notice = "\(name(for: activePet)) is here for you. Tap those little eyes for a smile."
             }
             if let error = store.persistenceError { notice = error }
         }
@@ -104,9 +109,9 @@ final class PetController: ObservableObject {
             notice = store.transition?.kind == .sameSpecies ? "High five! Your next buddy is taking over." : "A little scuffle! The cat retreats, then your chosen buddy takes over."
             if isHidden { toggleHidden() }
         case .busy: notice = "One moment — the handover is still in progress."
-        case .recovering(let seconds): notice = "\(id.name) is healing for \(Self.countdown(seconds))."
+        case .recovering(let seconds): notice = "\(name(for: id)) is healing for \(Self.countdown(seconds))."
         case .alreadyActive:
-            notice = "\(id.name) is already here for you."
+            notice = "\(name(for: id)) is already here for you."
             if isHidden { toggleHidden() }
             petEyes()
         }
@@ -126,42 +131,22 @@ final class PetController: ObservableObject {
         if healed {
             let remaining = store.remainingRecovery(for: id, now: date)
             showBubble(remaining > 0 ? "Five minutes closer ♡" : "All better! ♡")
-            notice = remaining > 0 ? "\(id.name) is healing. \(Self.countdown(remaining)) left." : "\(id.name) is all better!"
+            notice = remaining > 0 ? "\(name(for: id)) is healing. \(Self.countdown(remaining)) left." : "\(name(for: id)) is all better!"
         } else {
             showBubble("That feels nice ♡")
-            notice = "\(id.name)’s affinity: \(points)/\(PetStore.maximumAffinity)."
+            notice = "\(name(for: id))’s affinity: \(points)/\(PetStore.maximumAffinity)."
         }
         if previous < PetStore.maximumAffinity && points == PetStore.maximumAffinity {
-            notice = "\(id.name) unlocked a bow and necktie! Choose one in the clubhouse."
+            notice = "\(name(for: id)) unlocked a bow and necktie! Choose one in the clubhouse."
         }
         if let error = store.persistenceError { notice = error }
         revision += 1
     }
 
-    func choosePhoto(for pet: PetID) {
-        let panel = NSOpenPanel()
-        panel.title = "Choose a face photo for \(pet.name)"
-        panel.message = "Pick a photo with your pet’s face near the center."
-        panel.allowedContentTypes = [.image]
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let source = panel.url else { return }
-        do {
-            try portraits.importPhoto(from: source, for: pet)
-            notice = "\(pet.name)’s face photo is ready."
-            revision += 1
-        } catch {
-            appearanceError = "Couldn’t set \(pet.name)’s photo. \(error.localizedDescription)"
-        }
-    }
-
-    func removePhoto(for pet: PetID) {
-        do {
-            try portraits.removePhoto(for: pet)
-            notice = "\(pet.name) is wearing the original doodle face."
-            revision += 1
-        } catch {
-            appearanceError = "Couldn’t remove \(pet.name)’s photo. \(error.localizedDescription)"
-        }
+    func createPet(name: String, species: Species, photo: URL) throws {
+        let pet = try customPets.create(name: name, species: species, source: photo)
+        notice = "\(self.name(for: pet)) is ready. Select your new friend for the next shift."
+        revision += 1
     }
 
     func equip(_ accessory: PetAccessory, for pet: PetID) {

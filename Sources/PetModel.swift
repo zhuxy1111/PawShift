@@ -4,14 +4,54 @@ enum Species: String, Codable {
     case cat, dog
 }
 
-enum PetID: String, CaseIterable, Codable {
-    case whiteCat, brownCat, blackCat, golden, samoyed, collie
+struct PetID: RawRepresentable, Hashable, Codable, CaseIterable {
+    let rawValue: String
+    static let whiteCat = PetID("whiteCat")
+    static let brownCat = PetID("brownCat")
+    static let blackCat = PetID("blackCat")
+    static let golden = PetID("golden")
+    static let samoyed = PetID("samoyed")
+    static let collie = PetID("collie")
+    static let allCases = [whiteCat, brownCat, blackCat, golden, samoyed, collie]
 
+    private init(_ raw: String) { rawValue = raw }
+
+    init?(rawValue: String) {
+        let parts = rawValue.split(separator: "-", maxSplits: 1)
+        if !Self.allCases.contains(where: { $0.rawValue == rawValue }) {
+            guard parts.count == 2, Species(rawValue: String(parts[0])) != nil,
+                  let uuid = UUID(uuidString: String(parts[1])), uuid.uuidString.lowercased() == parts[1]
+            else { return nil }
+        }
+        self.rawValue = rawValue
+    }
+
+    init(customSpecies species: Species, uuid: UUID = UUID()) {
+        rawValue = species.rawValue + "-" + uuid.uuidString.lowercased()
+    }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        let raw = try value.decode(String.self)
+        guard let id = PetID(rawValue: raw) else {
+            throw DecodingError.dataCorruptedError(in: value, debugDescription: "Invalid pet ID")
+        }
+        self = id
+    }
+    func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        try value.encode(rawValue)
+    }
+
+    var isCustom: Bool { rawValue.contains("-") }
     var species: Species {
         switch self {
         case .whiteCat, .brownCat, .blackCat: return .cat
-        case .golden, .samoyed, .collie: return .dog
+        default: return rawValue.hasPrefix("cat-") ? .cat : .dog
         }
+    }
+    var artworkID: String {
+        isCustom ? (species == .cat ? Self.whiteCat.rawValue : Self.golden.rawValue) : rawValue
     }
 
     var name: String {
@@ -22,6 +62,7 @@ enum PetID: String, CaseIterable, Codable {
         case .golden: return "Sunny"
         case .samoyed: return "Snowball"
         case .collie: return "Oreo"
+        default: return species == .cat ? "Custom cat" : "Custom dog"
         }
     }
 
@@ -33,6 +74,7 @@ enum PetID: String, CaseIterable, Codable {
         case .golden: return "Golden retriever"
         case .samoyed: return "Samoyed"
         case .collie: return "Border collie"
+        default: return species == .cat ? "Custom cat" : "Custom dog"
         }
     }
 }
@@ -97,6 +139,7 @@ final class PetStore {
 
     private let defaults: UserDefaults
     private let stateURL: URL?
+    private let isAvailable: (PetID) -> Bool
     private var automaticReturn = false
     private var pendingAutoReturnID: PetID?
     private var affinityPoints: [String: Int] = [:]
@@ -105,6 +148,7 @@ final class PetStore {
     private(set) var recoveryDates: [PetID: Date] = [:]
     private(set) var transition: Transition?
     private(set) var persistenceError: String?
+    private(set) var rosterNotice: String?
 
     var autoReturn: Bool {
         get { automaticReturn }
@@ -113,14 +157,16 @@ final class PetStore {
             automaticReturn = newValue
             // If enabled partway through a rest, return the most recently hurt cat.
             pendingAutoReturnID = newValue
-                ? recoveryDates.max(by: { $0.value < $1.value })?.key : nil
+                ? recoveryDates.filter { isAvailable($0.key) }.max(by: { $0.value < $1.value })?.key : nil
             save()
         }
     }
 
-    init(defaults: UserDefaults = .standard, now: Date = Date(), stateURL: URL? = nil) {
+    init(defaults: UserDefaults = .standard, now: Date = Date(), stateURL: URL? = nil,
+         isAvailable: @escaping (PetID) -> Bool = { _ in true }) {
         self.defaults = defaults
         self.stateURL = stateURL
+        self.isAvailable = isAvailable
         let data: Data?
         if let stateURL {
             do {
@@ -152,9 +198,25 @@ final class PetStore {
                 }
             }
         }
-        // Apply missed impact/completion events before expiring injury deadlines.
-        // A long offline interval cannot accidentally extend the three-hour rest.
-        update(now: now)
+        // A copied or damaged drive can have state for a pet whose artwork is missing.
+        // End that handover before replaying it, keeping earned points and clothing.
+        var adjustedRoster = false
+        if let handover = transition, !isAvailable(handover.from) || !isAvailable(handover.to) {
+            currentID = isAvailable(handover.to) ? handover.to : handover.from
+            transition = nil
+            adjustedRoster = true
+        }
+        if !isAvailable(currentID) {
+            currentID = .whiteCat
+            adjustedRoster = true
+        }
+        if let returning = pendingAutoReturnID, !isAvailable(returning) {
+            pendingAutoReturnID = nil
+            adjustedRoster = true
+        }
+        if adjustedRoster { rosterNotice = "A saved companion could not be found. Check its folder in Data/CustomPets." }
+        // Missed impacts use their original time, so offline time counts towards healing.
+        if advance(now: now) || adjustedRoster { save() }
     }
 
     func remainingRecovery(for id: PetID, now: Date = Date()) -> TimeInterval {

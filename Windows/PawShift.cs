@@ -20,17 +20,59 @@ namespace PawShift
 {
     internal static class Pets
     {
-        public static readonly string[] IDs = { "whiteCat", "brownCat", "blackCat", "golden", "samoyed", "collie" };
+        public static readonly string[] Originals = { "whiteCat", "brownCat", "blackCat", "golden", "samoyed", "collie" };
         public static readonly string[] Names = { "Mochi", "Cocoa", "Sesame", "Sunny", "Snowball", "Oreo" };
         public static readonly string[] Breeds = { "White cat", "Brown cat", "Black cat", "Golden retriever", "Samoyed", "Border collie" };
-        public static bool Valid(string id) { return Array.IndexOf(IDs, id) >= 0; }
-        public static bool Cat(string id) { return Array.IndexOf(IDs, id) >= 0 && Array.IndexOf(IDs, id) < 3; }
-        public static string Name(string id) { int i = Array.IndexOf(IDs, id); return i < 0 ? "Pet" : Names[i]; }
-        public static string Breed(string id) { int i = Array.IndexOf(IDs, id); return i < 0 ? "Pet" : Breeds[i]; }
+        internal static readonly Dictionary<string, CustomPet> Custom = new Dictionary<string, CustomPet>();
+        public static IEnumerable<string> IDs
+        {
+            get
+            {
+                foreach (string id in Originals) yield return id;
+                List<string> ids = new List<string>(Custom.Keys);
+                ids.Sort(delegate(string a,string b) {
+                    int names=StringComparer.CurrentCultureIgnoreCase.Compare(Custom[a].name,Custom[b].name);
+                    return names==0 ? StringComparer.Ordinal.Compare(a,b) : names;
+                });
+                foreach (string id in ids) yield return id;
+            }
+        }
+        public static bool Valid(string id) { return id != null && (Array.IndexOf(Originals, id) >= 0 || Custom.ContainsKey(id)); }
+        public static bool Cat(string id)
+        {
+            int i = Array.IndexOf(Originals, id);
+            if (i >= 0) return i < 3;
+            CustomPet pet; return id != null && Custom.TryGetValue(id, out pet) && pet.species == "cat";
+        }
+        public static string Name(string id)
+        {
+            int i = Array.IndexOf(Originals, id);
+            if (i >= 0) return Names[i];
+            CustomPet pet; return id != null && Custom.TryGetValue(id, out pet) ? pet.name : "Pet";
+        }
+        public static string Breed(string id)
+        {
+            int i = Array.IndexOf(Originals, id);
+            return i >= 0 ? Breeds[i] : Cat(id) ? "Custom cat" : "Custom dog";
+        }
         public static double Now { get { return (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds; } }
         public static float Clamp(float v, float lo, float hi) { return Math.Max(lo, Math.Min(hi, v)); }
         public static float Lerp(float a, float b, double t) { float p = Clamp((float)t, 0, 1); return a + (b - a) * p * p * (3 - 2 * p); }
         public static string Countdown(double seconds) { int s = Math.Max(0, (int)Math.Ceiling(seconds)); return String.Format("{0:00}:{1:00}:{2:00}", s / 3600, s / 60 % 60, s % 60); }
+    }
+
+    public sealed class CustomPet
+    {
+        public string id { get; set; }
+        public string name { get; set; }
+        public string species { get; set; }
+        internal bool Matches(string folderName)
+        {
+            Guid uuid;
+            if (species != "cat" && species != "dog") return false;
+            if (String.IsNullOrWhiteSpace(name) || folderName != id || !id.StartsWith(species + "-", StringComparison.Ordinal)) return false;
+            return Guid.TryParseExact(id.Substring(4), "D", out uuid) && id == species + "-" + uuid.ToString("D");
+        }
     }
 
     public sealed class SavedTransition
@@ -73,11 +115,12 @@ namespace PawShift
                 try
                 {
                     SavedState loaded = new JavaScriptSerializer().Deserialize<SavedState>(File.ReadAllText(path));
-                    if (loaded == null || !Pets.Valid(loaded.currentID) || loaded.recoveryUntil == null) throw new InvalidDataException();
+                    if (loaded == null || loaded.recoveryUntil == null) throw new InvalidDataException();
+                    if (!Pets.Valid(loaded.currentID)) loaded.currentID = "whiteCat";
                     foreach (KeyValuePair<string, double> entry in loaded.recoveryUntil)
-                        if (!Pets.Cat(entry.Key) || Double.IsNaN(entry.Value) || Double.IsInfinity(entry.Value)) throw new InvalidDataException();
+                        if (Double.IsNaN(entry.Value) || Double.IsInfinity(entry.Value)) throw new InvalidDataException();
                     if (loaded.transition != null && (!Pets.Valid(loaded.transition.from) || !Pets.Valid(loaded.transition.to)
-                        || Double.IsNaN(loaded.transition.startedAt) || Double.IsInfinity(loaded.transition.startedAt))) throw new InvalidDataException();
+                        || Double.IsNaN(loaded.transition.startedAt) || Double.IsInfinity(loaded.transition.startedAt))) loaded.transition = null;
                     if (Double.IsNaN(loaded.scale) || Double.IsInfinity(loaded.scale)) loaded.scale = 1;
                     loaded.scale = Math.Max(0.65, Math.Min(1.4, loaded.scale));
                     if (loaded.affinity == null) loaded.affinity = new Dictionary<string, int>();
@@ -114,7 +157,7 @@ namespace PawShift
             bool changed = Advance(now);
             try
             {
-                if (!Pets.Valid(id)) return "Choose one of the six pets.";
+                if (!Pets.Valid(id)) return "Choose a pet from the clubhouse.";
                 if (Data.transition != null) return "One moment, the handoff is still happening.";
                 if (Data.currentID == id) return Pets.Name(id) + " is already here with you.";
                 Data.transition = new SavedTransition { from = Data.currentID, to = id, startedAt = now };
@@ -207,32 +250,248 @@ namespace PawShift
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileEx(string existing, string destination, int flags);
     }
 
+    // The only raster used by a generated character is a new map of flat ink
+    // colors, reconstructed from a coarse grid. No original photograph is drawn.
+    internal sealed class DoodleCoat : IDisposable
+    {
+        public Color Fur, Left, Right, Muzzle, Ink, Iris;
+        public readonly float[] Forehead = new float[5];
+        public float HeadWidth, HeadHeight, LeftEar, RightEar, EarTilt;
+        public Bitmap Markings;
+        private const int Columns = 9, Rows = 7;
+
+        internal static Color Mix(Color first, Color second, float weight)
+        {
+            return Color.FromArgb((int)(first.R + (second.R - first.R) * weight),
+                (int)(first.G + (second.G - first.G) * weight), (int)(first.B + (second.B - first.B) * weight));
+        }
+        private static int Distance(Color a, Color b)
+        {
+            int r = a.R - b.R, g = a.G - b.G, blue = a.B - b.B;
+            return r*r + g*g + blue*blue;
+        }
+        private static int Nearest(Color sample, Color[] palette)
+        {
+            int found = 0;
+            for (int i = 1; i < palette.Length; i++)
+                if (Distance(sample,palette[i]) < Distance(sample,palette[found])) found = i;
+            return found;
+        }
+        private static Color Sample(Bitmap source, double x, double y)
+        {
+            int r = 0, g = 0, b = 0, count = 0;
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+            {
+                int px = (int)Pets.Clamp((float)((x + dx * .012) * source.Width),0,source.Width-1);
+                int py = (int)Pets.Clamp((float)((y + dy * .012) * source.Height),0,source.Height-1);
+                Color c = source.GetPixel(px,py);
+                if (c.A < 64) continue;
+                r += c.R; g += c.G; b += c.B; count++;
+            }
+            return count == 0 ? Color.FromArgb(243,237,230) : Color.FromArgb(r/count,g/count,b/count);
+        }
+        // Find a central connected silhouette on a coarse grid. Four corner colors
+        // provide the background estimate for photos with a reasonably plain backdrop.
+        private sealed class Outline
+        {
+            public double X=.08, Y=.09, Width=.84, Height=.82;
+            public float FaceWidth=1, FaceHeight=1, LeftEar=.5f, RightEar=.5f, Tilt;
+            private List<int> region;
+            private const int w=51,h=41;
+            public Outline(Bitmap photo)
+            {
+                bool[] foreground=new bool[w*h], visited=new bool[w*h];
+                var corners=new Color[] { Sample(photo,.03,.03),Sample(photo,.97,.03),Sample(photo,.03,.97),Sample(photo,.97,.97) };
+                for (int y=0;y<h;y++) for (int x=0;x<w;x++)
+                {
+                    Color c=Sample(photo,(x+.5)/w,(y+.5)/h);
+                    foreground[y*w+x]=Distance(c,corners[Nearest(c,corners)])>1500;
+                }
+                List<int> best=null; int bestScore=0;
+                for (int start=0;start<foreground.Length;start++)
+                {
+                    if (!foreground[start]||visited[start]) continue;
+                    var group=new List<int> { start }; visited[start]=true;
+                    int score=0;
+                    for (int i=0;i<group.Count;i++)
+                    {
+                        int pos=group[i], x=pos%w,y=pos/w;
+                        score+=x>w/4&&x<3*w/4&&y>h/4&&y<3*h/4 ? 5 : 1;
+                        if (x>0) Visit(pos-1,foreground,visited,group);
+                        if (x+1<w) Visit(pos+1,foreground,visited,group);
+                        if (y>0) Visit(pos-w,foreground,visited,group);
+                        if (y+1<h) Visit(pos+w,foreground,visited,group);
+                    }
+                    if (score>bestScore) { best=group; bestScore=score; }
+                }
+                if (best==null || best.Count<90 || best.Count>w*h*.88) return;
+                int left=w,right=0,top=h,bottom=0;
+                foreach(int pos in best)
+                {
+                    int x=pos%w,y=pos/w; left=Math.Min(left,x); right=Math.Max(right,x); top=Math.Min(top,y); bottom=Math.Max(bottom,y);
+                }
+                int width=right-left+1,height=bottom-top+1;
+                if(width<12||height<12) return;
+                region=best;
+                int leftTip=bottom,rightTip=bottom,crown=bottom;
+                int leftTipX=left,rightTipX=right,cheekLeft=right,cheekRight=left;
+                foreach(int pos in best)
+                {
+                    int x=pos%w,y=pos/w;
+                    float u=(x-left)/(float)width,v=(y-top)/(float)height;
+                    if (u>.06 && u<.39 && y<leftTip) {leftTip=y;leftTipX=x;}
+                    if (u>.61 && u<.94 && y<rightTip) {rightTip=y;rightTipX=x;}
+                    if (u>.42 && u<.58) crown=Math.Min(crown,y);
+                    if (v>.5 && v<.71) {cheekLeft=Math.Min(cheekLeft,x);cheekRight=Math.Max(cheekRight,x);}
+                }
+                LeftEar=Pets.Clamp(.48f+(crown-leftTip)/(float)height*2.8f,0,1);
+                RightEar=Pets.Clamp(.48f+(crown-rightTip)/(float)height*2.8f,0,1);
+                Tilt=Pets.Clamp(((leftTipX+rightTipX)/2f-(left+right)/2f)/width*30,-8,8);
+                float ratio=(width/(float)w*photo.Width)/(height/(float)h*photo.Height);
+                float cheek=Pets.Clamp((cheekRight-cheekLeft)/(float)width,.55f,1);
+                FaceWidth=Pets.Clamp(.86f + ratio*.09f + cheek*.10f,.91f,1.12f);
+                FaceHeight=Pets.Clamp(1.14f-ratio*.11f,.91f,1.10f);
+                X=left/(double)w; Width=width/(double)w;
+                Y=top/(double)h; Height=height/(double)h;
+            }
+            public Color SampleFur(Bitmap photo, double x, double y)
+            {
+                if (region == null) return Sample(photo, x, y);
+                double px = x*w-.5, py = y*h-.5, distance = Double.MaxValue;
+                int nearest = 0;
+                foreach (int index in region)
+                {
+                    double dx = px-index%w, dy = py-index/w;
+                    double d = dx*dx+dy*dy;
+                    if (d < distance) { distance = d; nearest = index; }
+                }
+                return Sample(photo, ((nearest%w)+.5)/w, ((nearest/w)+.5)/h);
+            }
+            private static void Visit(int i,bool[] fg,bool[] seen,List<int> group)
+            {
+                if (fg[i]&&!seen[i]) { seen[i]=true; group.Add(i); }
+            }
+        }
+        public static DoodleCoat FromPhoto(Bitmap source)
+        {
+            Outline shape = new Outline(source);
+            Color[,] cells = new Color[Columns, Rows];
+            List<Color> samples = new List<Color>();
+            for (int y=0; y<Rows; y++) for (int x=0; x<Columns; x++)
+            {
+                // Pull top and bottom corner samples inward to follow a face oval.
+                double yn = y / (Rows-1.0);
+                double xn = .5 + (x / (Columns-1.0) - .5) * (.74 - .23*Math.Abs(yn*2-1));
+                cells[x,y] = shape.SampleFur(source,shape.X+shape.Width*xn,shape.Y+shape.Height*(.19+.65*yn));
+                samples.Add(cells[x,y]);
+            }
+            samples.Sort(delegate(Color a, Color b) { return (2*a.R+4*a.G+a.B).CompareTo(2*b.R+4*b.G+b.B); });
+            Color[] palette = { samples[3], samples[22], samples[41], samples[59] };
+            for (int pass=0; pass<6; pass++)
+            {
+                int[,] sums = new int[4,4];
+                foreach (Color sample in samples)
+                {
+                    int i=Nearest(sample,palette);
+                    sums[i,0]+=sample.R; sums[i,1]+=sample.G; sums[i,2]+=sample.B; sums[i,3]++;
+                }
+                for (int i=0; i<4; i++) if (sums[i,3]>0)
+                    palette[i] = Color.FromArgb(sums[i,0]/sums[i,3],sums[i,1]/sums[i,3],sums[i,2]/sums[i,3]);
+            }
+            Color[] inks = new Color[4]; int[] counts = new int[4];
+            for (int i=0; i<4; i++)
+            {
+                inks[i] = Mix(palette[i],Color.FromArgb(250,231,224),.10f);
+                for (int j=0; j<i; j++) if (Distance(palette[i],palette[j]) < 650) { inks[i]=inks[j]; break; }
+            }
+            foreach (Color sample in samples) counts[Nearest(sample,palette)]++;
+            int dominant=0;
+            for (int i=1; i<4; i++) if (counts[i]>counts[dominant]) dominant=i;
+            DoodleCoat coat = new DoodleCoat();
+            coat.Fur=inks[dominant]; coat.Left=inks[Nearest(cells[1,2],palette)]; coat.Right=inks[Nearest(cells[7,2],palette)];
+            coat.Muzzle=Mix(inks[Nearest(cells[4,5],palette)],Color.FromArgb(255,248,230),.26f);
+            coat.Ink=Mix(coat.Fur,Color.FromArgb(57,46,61),.73f);
+            coat.LeftEar=shape.LeftEar; coat.RightEar=shape.RightEar; coat.EarTilt=shape.Tilt;
+            coat.HeadWidth=shape.FaceWidth; coat.HeadHeight=shape.FaceHeight;
+            // A ridge must be darker than *both* flanks at several heights to
+            // become a pencil stripe. A single light/dark coat boundary is not one.
+            for (int band=0;band<coat.Forehead.Length;band++)
+            {
+                double score=0;
+                for (int row=0;row<5;row++)
+                {
+                    double y=shape.Y+shape.Height*(.14+row*.034);
+                    double x=shape.X+shape.Width*(.3+band*.09+(row-2)*(band-2)*.003);
+                    Color mid=Sample(source,x,y);
+                    Color l=Sample(source,x-shape.Width*.025,y),r=Sample(source,x+shape.Width*.025,y);
+                    double light=Math.Min(l.GetBrightness(),r.GetBrightness())-mid.GetBrightness();
+                    score+=Math.Max(0,light-.018);
+                }
+                coat.Forehead[band]=Pets.Clamp((float)(score*4),0,1);
+            }
+            Color eyeSample=Sample(source,shape.X+shape.Width*.34,shape.Y+shape.Height*.45);
+            coat.Iris=Mix(eyeSample,Color.FromArgb(146,155,129),.45f);
+            const int width = 180, height = 146;
+            coat.Markings = new Bitmap(width,height,PixelFormat.Format32bppArgb);
+            for (int y=0; y<height; y++) for (int x=0; x<width; x++)
+            {
+                float gx=Pets.Clamp((x+.5f)*(Columns-1)/width+(float)Math.Sin(y*.067)*.10f,0,Columns-1);
+                float gy=Pets.Clamp((y+.5f)*(Rows-1)/height+(float)Math.Sin(x*.085+.8)*.09f,0,Rows-1);
+                int ix=Math.Min((int)gx,Columns-2), iy=Math.Min((int)gy,Rows-2);
+                Color top=Mix(cells[ix,iy],cells[ix+1,iy],gx-ix);
+                Color bottom=Mix(cells[ix,iy+1],cells[ix+1,iy+1],gx-ix);
+                coat.Markings.SetPixel(x,y,inks[Nearest(Mix(top,bottom,gy-iy),palette)]);
+            }
+            return coat;
+        }
+        public void Dispose() { if (Markings != null) Markings.Dispose(); }
+    }
+
     internal sealed class Artwork : IDisposable
     {
         private readonly Dictionary<string, Bitmap> images = new Dictionary<string, Bitmap>();
-        private readonly Dictionary<string, Bitmap> portraits = new Dictionary<string, Bitmap>();
+        private readonly Dictionary<string, DoodleCoat> coats = new Dictionary<string, DoodleCoat>();
         private readonly string portraitDirectory;
+        public string LoadError;
         public Artwork(string root)
         {
-            portraitDirectory = Path.Combine(root, "Data", "Portraits");
+            portraitDirectory = Path.Combine(root, "Data", "CustomPets");
             string[] poses = { "idle", "happy", "injured", "injuredHappy", "tap0", "tap1", "injuredTap0", "injuredTap1", "greet", "swat", "injuredGreet", "injuredSwat" };
-            foreach (string id in Pets.IDs) foreach (string pose in poses)
+            foreach (string id in Pets.Originals) foreach (string pose in poses)
             {
                 string path = Path.Combine(root, "Windows", "Assets", id + "-" + pose + ".png");
                 using (Image source = Image.FromFile(path)) images[id + "-" + pose] = new Bitmap(source);
             }
-            foreach (string id in Pets.IDs)
+            Pets.Custom.Clear();
+            if (Directory.Exists(portraitDirectory))
             {
-                string file = PortraitPath(id);
-                if (!File.Exists(file)) continue;
-                try { portraits[id] = ReadPortrait(file); }
-                catch (Exception ex) { if (!IsPhotoError(ex)) throw; }
+                string[] folders;
+                try { folders=Directory.GetDirectories(portraitDirectory); }
+                catch (Exception ex)
+                {
+                    if (!IsPhotoError(ex)) throw;
+                    folders=new string[0]; LoadError="The custom pet folder could not be opened.";
+                }
+                foreach (string folder in folders)
+                {
+                    string id = Path.GetFileName(folder);
+                    if (!id.StartsWith("cat-", StringComparison.Ordinal) && !id.StartsWith("dog-", StringComparison.Ordinal)) continue;
+                    try
+                    {
+                        CustomPet record = new JavaScriptSerializer().Deserialize<CustomPet>(File.ReadAllText(Path.Combine(folder, "pet.json")));
+                        if (record == null || !record.Matches(id)) throw new InvalidDataException();
+                        using (Bitmap source = ReadPortrait(Path.Combine(folder, "portrait.png")))
+                            coats.Add(id, DoodleCoat.FromPhoto(source));
+                        Pets.Custom.Add(id, record);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!IsPhotoError(ex) && !(ex is InvalidOperationException)) throw;
+                        LoadError = "A custom pet could not be opened. Check its pet.json and portrait.png in Data/CustomPets.";
+                    }
+                }
             }
-        }
-        private string PortraitPath(string id)
-        {
-            if (!Pets.Valid(id)) throw new ArgumentException("Unknown companion.");
-            return Path.Combine(portraitDirectory, id + ".png");
+            MigrateLegacy(root);
         }
         internal static bool IsPhotoError(Exception ex)
         {
@@ -279,45 +538,68 @@ namespace PawShift
                 }
             }
         }
-        public bool HasPortrait(string id) { return portraits.ContainsKey(id); }
-        public void ImportPhoto(string id, string file)
+        private void WriteCompanion(CustomPet record, string file)
         {
-            string path = PortraitPath(id);
-            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            Bitmap next = ReadPortrait(file);
+            if (!record.Matches(record.id)) throw new ArgumentException("Choose a name and species.");
+            Directory.CreateDirectory(portraitDirectory);
+            string stage = Path.Combine(portraitDirectory, ".creating-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stage);
+            DoodleCoat coat = null;
             try
             {
-                Directory.CreateDirectory(portraitDirectory);
-                next.Save(temp, ImageFormat.Png);
-                if (!Native.MoveFileEx(temp, path, 0x1 | 0x8)) throw new Win32Exception(Marshal.GetLastWin32Error());
-                Bitmap old;
-                if (portraits.TryGetValue(id, out old)) old.Dispose();
-                portraits[id] = next; next = null;
+                using (Bitmap source = ReadPortrait(file))
+                {
+                    coat = DoodleCoat.FromPhoto(source);
+                    source.Save(Path.Combine(stage, "portrait.png"), ImageFormat.Png);
+                }
+                File.WriteAllText(Path.Combine(stage, "pet.json"), new JavaScriptSerializer().Serialize(record), new UTF8Encoding(false));
+                Directory.Move(stage, Path.Combine(portraitDirectory, record.id));
+                coats.Add(record.id, coat); coat = null;
+                Pets.Custom.Add(record.id, record);
             }
             finally
             {
-                if (next != null) next.Dispose();
-                if (File.Exists(temp)) File.Delete(temp);
+                if (coat != null) coat.Dispose();
+                if (Directory.Exists(stage)) Directory.Delete(stage, true);
             }
         }
-        public void RemovePhoto(string id)
+        private void MigrateLegacy(string root)
         {
-            string path = PortraitPath(id);
-            if (File.Exists(path)) File.Delete(path);
-            Bitmap previous;
-            if (portraits.TryGetValue(id, out previous)) { portraits.Remove(id); previous.Dispose(); }
+            for (int index = 0; index < Pets.Originals.Length; index++)
+            {
+                string original = Pets.Originals[index], species = Pets.Cat(original) ? "cat" : "dog";
+                string legacy = Path.Combine(root, "Data", "Portraits", original + ".png");
+                string id = species + "-00000000-0000-4000-8000-00000000000" + (index + 1);
+                if (!File.Exists(legacy) || Directory.Exists(Path.Combine(portraitDirectory, id))) continue;
+                try { WriteCompanion(new CustomPet { id = id, name = Pets.Name(original) + " Junior", species = species }, legacy); }
+                catch (Exception ex)
+                {
+                    if (!IsPhotoError(ex)) throw;
+                    LoadError = "An older pet photo could not be converted. Its original file is still on the drive.";
+                }
+            }
+        }
+        public string CreateCompanion(string name, string species, string file)
+        {
+            CustomPet record = new CustomPet { id = species + "-" + Guid.NewGuid().ToString("D"), name = name.Trim(), species = species };
+            WriteCompanion(record, file); return record.id;
         }
         public void Draw(Graphics g, string id, string pose, RectangleF bounds, bool mirror, float gazeX, float gazeY, string accessory)
         {
             GraphicsState state = g.Save();
             g.TranslateTransform(mirror ? bounds.Right : bounds.Left, bounds.Top);
             g.ScaleTransform((mirror ? -1 : 1) * bounds.Width / 240f, bounds.Height / 250f);
-            g.DrawImage(images[id + "-" + pose], new RectangleF(0, 0, 240, 250));
+            DoodleCoat coat;
+            bool generated = coats.TryGetValue(id, out coat);
             bool happy = pose == "happy" || pose == "injuredHappy";
-            Bitmap portrait;
-            if (portraits.TryGetValue(id, out portrait))
-                DrawFace(g, portrait, happy, pose.StartsWith("injured", StringComparison.Ordinal));
-            if (!happy)
+            bool blink = generated && Pets.Now % 5.1 > 4.97;
+            if (generated)
+            {
+                DrawBody(g, coat, Pets.Cat(id), pose);
+                DrawFace(g, coat, Pets.Cat(id), happy || blink, pose.StartsWith("injured", StringComparison.Ordinal));
+            }
+            else g.DrawImage(images[id + "-" + pose], new RectangleF(0, 0, 240, 250));
+            if (!happy && !blink)
             {
                 float dx = Pets.Clamp(gazeX, -1, 1) * 4.5f * (mirror ? -1 : 1), dy = Pets.Clamp(gazeY, -1, 1) * 3.5f;
                 using (Brush pupil = new SolidBrush(id == "blackCat" ? Color.FromArgb(23, 23, 32) : Color.FromArgb(51, 49, 59)))
@@ -329,12 +611,141 @@ namespace PawShift
                 g.FillEllipse(Brushes.White, 151 + dx, 101 + dy, 2, 2.5f);
             }
             DrawAccessory(g, accessory);
+            if (generated) DrawKeyboardAndPaws(g, coat, pose);
             g.Restore(state);
         }
-        private static void DrawFace(Graphics g, Image portrait, bool happy, bool injured)
+        private static void FillOval(Graphics g, Pen pen, Color color, float x, float y, float w, float h)
+        {
+            using (Brush fill = new SolidBrush(color)) g.FillEllipse(fill,x,y,w,h);
+            if (pen != null) g.DrawEllipse(pen,x,y,w,h);
+        }
+        private static void DrawBody(Graphics g, DoodleCoat coat, bool cat, string pose)
+        {
+            bool happy = pose == "happy" || pose == "injuredHappy";
+            float wag = (float)Math.Sin(Pets.Now*(cat ? 2 : 4))*5;
+            using (Pen ink = new Pen(coat.Ink,2.1f))
+            using (Pen tail = new Pen(coat.Right,cat ? 9 : 14))
+            using (Pen tailOutline = new Pen(coat.Ink,tail.Width+3))
+            using (GraphicsPath tailLine = new GraphicsPath())
+            {
+                tail.StartCap = tail.EndCap = tailOutline.StartCap = tailOutline.EndCap = LineCap.Round;
+                tailLine.AddBezier(155,210, 193,223, 215+wag,196, 206+wag,174);
+                if (cat) tailLine.AddBezier(206+wag,174, 201+wag,156, 186,161, 187,176);
+                g.DrawPath(tailOutline,tailLine); g.DrawPath(tail,tailLine);
+                FillOval(g,ink,coat.Fur,73,137,96,89);
+                FillOval(g,null,coat.Muzzle,96,146,54,70);
+                FillOval(g,ink,coat.Left,63,204,38,18);
+                FillOval(g,ink,coat.Right,141,204,38,18);
+                using (Pen pencil=new Pen(Color.FromArgb(126,coat.Ink),1.2f))
+                {
+                    g.DrawLines(pencil,new Point[]{new Point(77,180),new Point(74,186),new Point(80,182)});
+                    g.DrawLines(pencil,new Point[]{new Point(152,191),new Point(157,185),new Point(155,193)});
+                    g.DrawBezier(pencil,75,231,96,233,148,230,171,232);
+                }
+                using (Pen collar=new Pen(Color.FromArgb(166,144,186),5))
+                    g.DrawBezier(collar,89,154,105,163,136,166,152,153);
+                FillOval(g,ink,Color.FromArgb(230,195,128),116,158,8,8);
+                for (int side=0;side<2;side++)
+                {
+                    float reach=side==0?coat.LeftEar:coat.RightEar;
+                    GraphicsState ear=g.Save();
+                    if (side==1) { g.TranslateTransform(240,2); g.ScaleTransform(-1,1); }
+                    using (GraphicsPath shape = new GraphicsPath())
+                    {
+                        if (cat || reach>.54f)
+                        {
+                            float tip=cat ? 34-20*reach : 42-13*reach;
+                            shape.AddBezier(56,85, 50,64, 51,tip+1, 55+coat.EarTilt,tip);
+                            shape.AddBezier(55+coat.EarTilt,tip, 65,tip-3, 90,43, 99,68);
+                            shape.CloseFigure();
+                        }
+                        else
+                        {
+                            shape.AddBezier(75,66,48,52,37,66,35,91);
+                            shape.AddBezier(35,91,25,131,36,153,48,149);
+                            shape.AddBezier(48,149,67,149,76,96,75,66); shape.CloseFigure();
+                        }
+                        using (Brush earColor=new SolidBrush(side==0?coat.Left:coat.Right)) g.FillPath(earColor,shape);
+                        g.DrawPath(ink,shape);
+                        using (Pen hair=new Pen(DoodleCoat.Mix(coat.Ink,Color.FromArgb(215,153,157),.6f),2))
+                            if (cat || reach>.54f) g.DrawBezier(hair,62,69,60,60,61,46,65,43);
+                            else g.DrawBezier(hair,47,83,43,92,39,113,42,124);
+                    }
+                    g.Restore(ear);
+                }
+                // A little hand-inked cowlick above the face silhouette.
+                g.DrawLines(ink,new Point[]{ new Point(109,53),new Point(105,41),new Point(119,50),new Point(124,39),new Point(128,52) });
+                if (happy)
+                {
+                    using (Brush blush=new SolidBrush(Color.FromArgb(217,146,166)))
+                    using (Font font=new Font("Segoe UI Symbol",16,FontStyle.Bold,GraphicsUnit.Pixel))
+                        g.DrawString("\u2665",font,blush,190,58);
+                }
+            }
+        }
+        private static void DrawMuzzle(Graphics g, DoodleCoat coat, bool cat, bool happy)
+        {
+            using (Pen ink=new Pen(coat.Ink,2f))
+            using (Pen blush=new Pen(Color.FromArgb(happy?196:120,211,130,147),2f))
+            {
+                ink.StartCap=ink.EndCap=LineCap.Round;
+                FillOval(g,null,coat.Muzzle,cat?101:94,117,cat?40:53,27);
+                FillOval(g,ink,cat?Color.FromArgb(187,135,141):coat.Ink,114,119,13,8);
+                g.DrawBezier(ink,120,127,118,137,111,139,108,132);
+                g.DrawBezier(ink,120,127,124,137,132,138,134,130);
+                if (cat)
+                {
+                    g.DrawLine(ink,76,132,46,126); g.DrawLine(ink,78,137,46,141);
+                    g.DrawLine(ink,162,132,193,126); g.DrawLine(ink,162,137,193,141);
+                }
+                for (int x=0;x<3;x++)
+                {
+                    g.DrawLine(blush,66+x*5,127,69+x*5,121);
+                    g.DrawLine(blush,161+x*5,127,164+x*5,121);
+                }
+            }
+        }
+        private static void DrawKeyboardAndPaws(Graphics g, DoodleCoat coat, string pose)
+        {
+            using (Pen ink = new Pen(coat.Ink,1.7f))
+            using (GraphicsPath board=PetWindow.Rounded(new RectangleF(53,198,134,28),6))
+            using (Brush baseColor=new SolidBrush(Color.FromArgb(209,192,216)))
+            using (Pen key=new Pen(Color.FromArgb(141,121,155),.8f))
+            {
+                g.FillPath(baseColor,board); g.DrawPath(ink,board);
+                for (int r=0;r<2;r++) for (int c=0;c<9;c++)
+                {
+                    float x=60+c*13.5f+r*2,y=202+r*9;
+                    g.FillRectangle(Brushes.LavenderBlush,x,y,10,6); g.DrawRectangle(key,x,y,10,6);
+                }
+                for (int side=0;side<2;side++)
+                {
+                    bool right=side==1;
+                    bool greet=right && pose.EndsWith("greet",StringComparison.OrdinalIgnoreCase);
+                    bool swat=right && pose.EndsWith("swat",StringComparison.OrdinalIgnoreCase);
+                    float x=right?143:78, y=196;
+                    bool active=pose.EndsWith("0",StringComparison.Ordinal)||pose.EndsWith("1",StringComparison.Ordinal);
+                    if (active) y += right == pose.EndsWith("1",StringComparison.Ordinal) ? -6 : 4;
+                    float reach=greet?30:swat?46:0;
+                    x+=reach; y-=greet?39:swat?49:0;
+                    using (GraphicsPath arm=new GraphicsPath())
+                    {
+                        float shoulder=right?143:90;
+                        arm.AddBezier(shoulder,168,shoulder+12,164,x+20,y-14,x+20,y);
+                        arm.AddBezier(x+20,y,x+21,y+12,x-1,y+12,x-4,y+3);
+                        arm.AddBezier(x-4,y+3,x-5,y-7,shoulder-6,180,shoulder,168); arm.CloseFigure();
+                        using (Brush sleeve=new SolidBrush(right?coat.Right:coat.Left)) g.FillPath(sleeve,arm);
+                        g.DrawPath(ink,arm);
+                    }
+                    if (reach>0) FillOval(g,null,Color.FromArgb(220,166,171),x+3,y-1,10,8);
+                    else { g.DrawLine(key,x+5,y+2,x+5,y+7); g.DrawLine(key,x+12,y+2,x+12,y+7); }
+                }
+            }
+        }
+        private static void DrawFace(Graphics g, DoodleCoat coat, bool cat, bool happy, bool injured)
         {
             using (GraphicsPath head = new GraphicsPath())
-            using (Pen outline = new Pen(Color.FromArgb(82, 67, 76), 1.5f))
+            using (Pen outline = new Pen(coat.Ink, 2f))
             {
                 head.AddBezier(52,94, 58,63, 82,42, 118,49);
                 head.AddBezier(118,49, 152,45, 185,66, 187,98);
@@ -345,11 +756,35 @@ namespace PawShift
                 head.AddLine(67,143, 48,135); head.AddLine(48,135, 53,129); head.AddLine(53,129, 46,124);
                 head.AddBezier(46,124, 43,113, 48,105, 52,94);
                 head.CloseFigure();
+                using (Matrix shape = new Matrix())
+                {
+                    shape.Translate(120,105); shape.Scale(coat.HeadWidth, coat.HeadHeight); shape.Translate(-120,-105);
+                    head.Transform(shape);
+                }
                 GraphicsState clip = g.Save();
                 g.SetClip(head, CombineMode.Intersect);
-                g.DrawImage(portrait, new RectangleF(44, 46, 150, 120));
+                g.DrawImage(coat.Markings, head.GetBounds());
                 g.Restore(clip);
                 g.DrawPath(outline, head);
+                using (Pen scratch=new Pen(Color.FromArgb(126,coat.Ink),1.3f))
+                {
+                    g.DrawLines(scratch,new Point[]{new Point(60,86),new Point(66,80),new Point(64,88),new Point(71,82)});
+                    g.DrawLines(scratch,new Point[]{new Point(163,142),new Point(168,137),new Point(167,145),new Point(174,139)});
+                    for (int i=0;i<coat.Forehead.Length;i++)
+                    {
+                        float strength=coat.Forehead[i];
+                        if (strength<.13f) continue;
+                        float middle=120+(i-2)*10;
+                        using (Pen stripe=new Pen(Color.FromArgb((int)(110+strength*110),coat.Ink),1+strength*2.6f))
+                        {
+                            stripe.StartCap=stripe.EndCap=LineCap.Round;
+                            g.DrawBezier(stripe,middle+(i-2)*2,53,middle+(i-2),60,middle+1,66,middle-(i-2),66+7*strength);
+                        }
+                    }
+                    g.DrawBezier(scratch,79,84,84,81,90,81,93,83);
+                    g.DrawBezier(scratch,145,84,150,82,155,82,159,85);
+                }
+                DrawMuzzle(g, coat, cat, happy);
                 using (Brush eye = new SolidBrush(Color.FromArgb(247, 250, 244, 237)))
                 {
                     foreach (int x in new int[] { 87, 153 })
@@ -365,6 +800,7 @@ namespace PawShift
                             int offset = x == 87 ? 0 : 3;
                             RectangleF shape = new RectangleF(x - 13 + offset / 2f, 91 + offset / 2f, 26 - offset, 29 - offset);
                             g.FillEllipse(eye, shape); g.DrawEllipse(outline, shape.X, shape.Y, shape.Width, shape.Height);
+                            FillOval(g,null,coat.Iris,x-8,96,16,21-offset);
                         }
                     }
                 }
@@ -443,8 +879,8 @@ namespace PawShift
         public void Dispose()
         {
             foreach (Bitmap image in images.Values) image.Dispose();
-            foreach (Bitmap image in portraits.Values) image.Dispose();
-            images.Clear(); portraits.Clear();
+            foreach (DoodleCoat coat in coats.Values) coat.Dispose();
+            images.Clear(); coats.Clear();
         }
     }
 
@@ -470,14 +906,14 @@ namespace PawShift
         private double heldSince = -1, lastRepeat;
         public CompanionContext(string folder)
         {
-            root = folder; Store = new PetStore(root); Art = new Artwork(root);
+            root = folder; Art = new Artwork(root); Store = new PetStore(root);
             stopToken = ReadSignal("stop-windows.signal"); showToken = ReadSignal("show-windows.signal");
             Pet = new PetWindow(this); MainForm = Pet; House = new HouseWindow(this);
             tray.Text = "PawShift - Desktop companions"; tray.Icon = SystemIcons.Application;
             tray.ContextMenuStrip = Menu(false); tray.DoubleClick += delegate { ShowHouse(); }; tray.Visible = true;
             timer.Interval = 16; timer.Tick += Tick;
             Pet.Show(); Pet.Render(); House.Show(); timer.Start();
-            if (Store.Error != null) Notice = Store.Error;
+            if (Store.Error != null || Art.LoadError != null) Notice = Store.Error ?? Art.LoadError;
         }
         private string ReadSignal(string name) { try { string path = Path.Combine(root, "Data", name); return File.Exists(path) ? File.ReadAllText(path) : null; } catch { return null; } }
         private void Tick(object sender, EventArgs e)
@@ -541,9 +977,7 @@ namespace PawShift
             {
                 foreach (string id in Pets.IDs)
                 {
-                    string chosen = id;
-                    ToolStripMenuItem item = new ToolStripMenuItem(Pets.Name(id) + " / " + Pets.Breed(id));
-                    item.Click += delegate { Select(chosen); }; menu.Items.Add(item);
+                    menu.Items.Add(PetMenuItem(id));
                 }
                 menu.Items.Add(new ToolStripSeparator());
             }
@@ -551,6 +985,11 @@ namespace PawShift
             menu.Items.Add("Show / hide pet", null, delegate { ToggleHidden(); });
             menu.Items.Add("Quit PawShift", null, delegate { Quit(); });
             return menu;
+        }
+        public ToolStripMenuItem PetMenuItem(string id)
+        {
+            ToolStripMenuItem item = new ToolStripMenuItem(Pets.Name(id) + " / " + Pets.Breed(id));
+            item.Click += delegate { Select(id); }; return item;
         }
         public void Quit()
         {
@@ -586,6 +1025,12 @@ namespace PawShift
             Size = new Size((int)(640 * app.Store.Data.scale), (int)(340 * app.Store.Data.scale));
             if (app.Store.Data.hasPosition) Location = new Point(app.Store.Data.windowX, app.Store.Data.windowY); else MoveToCorner(false);
             Constrain();
+        }
+        public void AddToMenu(string id)
+        {
+            int index=0;
+            while (index<petMenu.Items.Count && !(petMenu.Items[index] is ToolStripSeparator)) index++;
+            petMenu.Items.Insert(index, app.PetMenuItem(id));
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams { get { CreateParams p = base.CreateParams; p.ExStyle |= 0x80000 | 0x80 | 0x08000000; return p; } }
@@ -844,7 +1289,10 @@ namespace PawShift
         private readonly TrackBar size = new TrackBar();
         private readonly Label affinity = new Label();
         private readonly ComboBox accessory = new ComboBox();
-        private readonly Button choosePhoto, removePhoto;
+        private readonly Button createPet;
+        private readonly TextBox petName = new TextBox { Width = 122, MaxLength = 32, AccessibleName = "New pet name" };
+        private readonly ComboBox species = new ComboBox { Width = 78, AccessibleName = "New pet species", DropDownStyle = ComboBoxStyle.DropDownList };
+        private readonly TableLayoutPanel grid;
         private readonly string[] accessories = { "none", "bow", "tie" };
         public HouseWindow(CompanionContext context)
         {
@@ -857,10 +1305,17 @@ namespace PawShift
             Label eyebrow = Label("PAWSHIFT / DESKTOP COMPANIONS", 10, FontStyle.Bold); eyebrow.ForeColor = Color.FromArgb(136, 112, 156); layout.Controls.Add(eyebrow);
             layout.Controls.Add(Label("Who is keeping you company?", 22, FontStyle.Bold));
             active.AutoSize = true; active.Margin = new Padding(0, 5, 0, 12); layout.Controls.Add(active);
-            TableLayoutPanel grid = new TableLayoutPanel { Width = 590, Height = 414, Dock = DockStyle.Top, ColumnCount = 3, RowCount = 2, Margin = new Padding(0, 0, 0, 8) };
+            layout.Controls.Add(Label("Create a companion from a photo", 11, FontStyle.Bold));
+            layout.Controls.Add(Label("Choose a centered, front-facing JPEG or PNG. PawShift sketches a new pet locally.", 8, FontStyle.Regular));
+            FlowLayoutPanel creator = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
+            creator.Controls.Add(Label("Name", 9, FontStyle.Regular)); creator.Controls.Add(petName);
+            creator.Controls.Add(Label("Species", 9, FontStyle.Regular));
+            species.Items.AddRange(new object[] {"Cat", "Dog"}); species.SelectedIndex=0; creator.Controls.Add(species);
+            createPet = Button("Create from photo...", delegate { CreatePet(); }); creator.Controls.Add(createPet);
+            layout.Controls.Add(creator);
+            grid = new TableLayoutPanel { Width = 590, Dock = DockStyle.Top, ColumnCount = 3, RowCount = 0, Margin = new Padding(0, 0, 0, 8) };
             for (int n = 0; n < 3; n++) grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
-            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50)); grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-            foreach (string id in Pets.IDs) { PetCard card = new PetCard(app, id); cards.Add(card); grid.Controls.Add(card); }
+            foreach (string id in Pets.IDs) AddCard(id);
             layout.Controls.Add(grid);
             affinity.AutoSize = true; affinity.Margin = new Padding(0, 5, 0, 0); layout.Controls.Add(affinity);
             FlowLayoutPanel wardrobe = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 4, 0, 3) };
@@ -874,10 +1329,7 @@ namespace PawShift
                 RefreshState();
             };
             wardrobe.Controls.Add(accessory);
-            choosePhoto = Button("Choose photo...", delegate { ChangePhoto(false); });
-            removePhoto = Button("Remove photo", delegate { ChangePhoto(true); });
-            wardrobe.Controls.Add(choosePhoto); wardrobe.Controls.Add(removePhoto); layout.Controls.Add(wardrobe);
-            layout.Controls.Add(Label("Choose a centered, front-facing JPEG or PNG. The cropped copy stays on your drive.", 8, FontStyle.Regular));
+            layout.Controls.Add(wardrobe);
             notice.AutoSize = true; notice.MaximumSize = new Size(590, 0); notice.Margin = new Padding(0, 4, 0, 7); layout.Controls.Add(notice);
             Label rules = Label("Same species: a paw bump. First dog swat: a 3-hour wound.\nEach later swat or gentle click while injured removes 5 minutes.\nInjured cats can still join you; reaching zero heals them immediately.", 9, FontStyle.Regular); rules.ForeColor = Color.FromArgb(119, 104, 132); layout.Controls.Add(rules);
             FlowLayoutPanel options = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 8, 0, 0) };
@@ -896,31 +1348,42 @@ namespace PawShift
         }
         private static Label Label(string text, float fontSize, FontStyle style) { return new Label { Text = text, AutoSize = true, Font = new Font("Comic Sans MS", fontSize, style), Margin = new Padding(0, 3, 0, 5) }; }
         private static Button Button(string text, EventHandler action) { Button b = new Button { Text = text, AutoSize = true, FlatStyle = FlatStyle.System }; b.Click += action; return b; }
-        private void ChangePhoto(bool remove)
+        private void AddCard(string id)
+        {
+            int row=cards.Count/3, column=cards.Count%3;
+            if (column==0)
+            {
+                grid.RowCount=row+1;
+                grid.RowStyles.Add(new RowStyle(SizeType.Absolute,207));
+                grid.Height=207*(row+1);
+            }
+            PetCard card=new PetCard(app,id); cards.Add(card); grid.Controls.Add(card,column,row);
+        }
+        private void CreatePet()
         {
             if (app.Store.Data.transition != null) return;
-            string id = app.Store.Data.currentID;
-            try
+            if (String.IsNullOrWhiteSpace(petName.Text))
             {
-                if (remove) app.Art.RemovePhoto(id);
-                else
-                {
-                    using (OpenFileDialog picker = new OpenFileDialog())
-                    {
-                        picker.Title = "Choose a front-facing photo for " + Pets.Name(id);
-                        picker.Filter = "Pet photos (*.jpg;*.jpeg;*.png)|*.jpg;*.jpeg;*.png";
-                        picker.RestoreDirectory = true;
-                        if (picker.ShowDialog(this) != DialogResult.OK) return;
-                        app.Art.ImportPhoto(id, picker.FileName);
-                    }
-                }
-                app.Notice = Pets.Name(id) + (remove ? " is back to the original doodle." : " is wearing your photo.");
+                app.Notice="Give your new pet a name first."; RefreshState(); petName.Focus(); return;
             }
-            catch (Exception ex)
+            using (OpenFileDialog picker = new OpenFileDialog())
             {
-                if (!Artwork.IsPhotoError(ex)) throw;
-                string detail = ex is InvalidDataException ? ex.Message : "Check the image and make sure the portable folder is writable.";
-                MessageBox.Show(this, detail, remove ? "Could not remove photo" : "Could not use this photo", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                picker.Title="Choose a front-facing pet photo";
+                picker.Filter="Pet photos (*.jpg;*.jpeg;*.png)|*.jpg;*.jpeg;*.png";
+                picker.RestoreDirectory = true;
+                if (picker.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    string id=app.Art.CreateCompanion(petName.Text, species.SelectedIndex==0 ? "cat" : "dog", picker.FileName);
+                    AddCard(id); app.Pet.AddToMenu(id); petName.Clear();
+                    app.Notice=Pets.Name(id)+" joined the clubhouse. Select their card to start a shift.";
+                }
+                catch (Exception ex)
+                {
+                    if (!Artwork.IsPhotoError(ex)) throw;
+                    string detail = ex is InvalidDataException ? ex.Message : "Check the image and make sure the portable folder is writable.";
+                    MessageBox.Show(this, detail, "Could not create this pet", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
             }
             RefreshState();
         }
@@ -937,7 +1400,7 @@ namespace PawShift
             accessory.Enabled = ready && points == 100;
             int selection = Array.IndexOf(accessories, app.Store.Accessory(id));
             if (accessory.SelectedIndex != selection) accessory.SelectedIndex = selection;
-            choosePhoto.Enabled = ready; removePhoto.Enabled = ready && app.Art.HasPortrait(id);
+            createPet.Enabled = ready;
             foreach (PetCard card in cards) { card.Enabled = app.Store.Data.transition == null; card.Invalidate(); }
         }
     }
