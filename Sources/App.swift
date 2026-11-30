@@ -115,6 +115,16 @@ final class PetController: ObservableObject {
     func showBubble(_ text: String, for duration: TimeInterval = 2.4) { bubble = text; bubbleUntil = now + duration }
     var currentBubble: String? { now < bubbleUntil ? bubble : nil }
 
+    func pat(_ id: PetID) {
+        let date = Date()
+        guard store.pat(id, now: date) else { return }
+        let remaining = store.remainingRecovery(for: id, now: date)
+        let feedback = remaining > 0 ? "Five minutes closer ♡" : "All better! ♡"
+        showBubble(feedback)
+        notice = store.persistenceError ?? (remaining > 0 ? "\(id.name) is healing. \(Self.countdown(remaining)) left." : "\(id.name) is all better!")
+        revision += 1
+    }
+
     func setKeyboardEnabled(_ enabled: Bool) {
         keyboardEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "keyboardEnabled")

@@ -39,7 +39,7 @@ struct CompanionControls: View {
                     Image(systemName: controller.store.transition == nil ? "leaf" : "sparkles").foregroundStyle(moss)
                     VStack(alignment: .leading, spacing: 5) {
                         Text(controller.notice).font(pawFont(size: 12, weight: .medium)).fixedSize(horizontal: false, vertical: true)
-                        Text("Same species: high five. Cat meets dog: a little scuffle. Cats heal in 3 hours and can still join you while bandaged.").font(pawFont(size: 10)).foregroundStyle(ink.opacity(0.6)).fixedSize(horizontal: false, vertical: true)
+                        Text("A first dog bop starts 3 hours of healing. Each pat on the injured cat or another dog bop takes 5 minutes off. At zero, the bandages come off. Healing cats can still join you.").font(pawFont(size: 10)).foregroundStyle(ink.opacity(0.6)).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
                 }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(moss.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))

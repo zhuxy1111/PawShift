@@ -80,6 +80,7 @@ enum SwitchResult {
 /// connected while the app runs so mutations can be written atomically.
 final class PetStore {
     static let recoveryDuration: TimeInterval = 3 * 60 * 60
+    static let careReduction: TimeInterval = 5 * 60
     static let storageKey = "PawShift.state.v1"
 
     private struct SavedState: Codable {
@@ -155,26 +156,53 @@ final class PetStore {
 
     @discardableResult
     func requestSwitch(to id: PetID, now: Date = Date()) -> SwitchResult {
-        update(now: now)
+        var changed = advance(now: now)
+        defer { if changed { save() } }
         guard transition == nil else { return .busy }
         // A resting cat can return immediately; its bandage stays until its deadline.
         guard id != currentID else { return .alreadyActive }
         let next = Transition(from: currentID, to: id, startedAt: now,
                               kind: currentID.species == id.species ? .sameSpecies : .crossSpecies)
         transition = next
-        save()
+        changed = true
         return .started(next)
+    }
+
+    /// A single completed click reduces only an existing injury. Callers exclude
+    /// drags/double-clicks and must call this once, whether the eye or body was hit.
+    @discardableResult
+    func pat(_ id: PetID, now: Date = Date()) -> Bool {
+        var changed = advance(now: now)
+        defer { if changed { save() } }
+        guard let deadline = recoveryDates[id], deadline > now else { return false }
+        let reduced = deadline.addingTimeInterval(-Self.careReduction)
+        if reduced <= now { recoveryDates.removeValue(forKey: id) }
+        else { recoveryDates[id] = reduced }
+        changed = true
+        _ = returnIfReady(now: now)
+        return true
     }
 
     /// Returns true only when model state changed; animation frames do not write storage.
     @discardableResult
     func update(now: Date = Date()) -> Bool {
+        let changed = advance(now: now)
+        if changed { save() }
+        return changed
+    }
+
+    /// Process overdue events without saving, so one public operation writes once.
+    private func advance(now: Date) -> Bool {
         var changed = false
         if var active = transition {
             let elapsed = active.elapsed(at: now)
             if active.kind == .crossSpecies, !active.injuryApplied,
                elapsed >= active.impactOffset, let cat = active.catID, let dog = active.dogID {
-                recoveryDates[cat] = active.impactAt.addingTimeInterval(Self.recoveryDuration)
+                if let deadline = recoveryDates[cat], deadline > active.impactAt {
+                    recoveryDates[cat] = deadline.addingTimeInterval(-Self.careReduction)
+                } else {
+                    recoveryDates[cat] = active.impactAt.addingTimeInterval(Self.recoveryDuration)
+                }
                 currentID = dog
                 if automaticReturn { pendingAutoReturnID = cat }
                 active.markInjuryApplied()
@@ -194,15 +222,19 @@ final class PetStore {
             changed = true
         }
 
+        if returnIfReady(now: now) { changed = true }
+        return changed
+    }
+
+    private func returnIfReady(now: Date) -> Bool {
         if automaticReturn, transition == nil, let returning = pendingAutoReturnID,
            remainingRecovery(for: returning, now: now) == 0 {
             // This is a recovery return, not another requested species switch.
             currentID = returning
             pendingAutoReturnID = nil
-            changed = true
+            return true
         }
-        if changed { save() }
-        return changed
+        return false
     }
 
     private func save() {

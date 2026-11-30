@@ -75,7 +75,7 @@ do {
     } else { check(false, "Injury does not lock selection") }
     store.update(now: time(15))
     check(store.currentID == .whiteCat, "Dog -> cat ends with the requested cat active")
-    check(store.recoveryDates[.whiteCat] == time(10_812), "New hit restarts that cat's three-hour timer")
+    check(store.recoveryDates[.whiteCat] == time(10_502), "A repeated hit subtracts five minutes from the existing deadline")
     store.requestSwitch(to: .brownCat, now: time(20))
     store.update(now: time(25))
     if case .started(let value) = store.requestSwitch(to: .whiteCat, now: time(30)) {
@@ -83,8 +83,8 @@ do {
     } else { check(false, "Injured cat returns via friendly handoff") }
     store.update(now: time(35))
     check(store.currentID == .whiteCat, "Injured selected cat remains on desk")
-    check(store.recoveryDates[.whiteCat] == time(10_812), "Friendly handoff preserves existing injury deadline")
-    store.update(now: time(10_812))
+    check(store.recoveryDates[.whiteCat] == time(10_502), "Friendly handoff preserves existing injury deadline")
+    store.update(now: time(10_502))
     check(store.currentID == .whiteCat && store.recoveryDates[.whiteCat] == nil, "Active cat heals without disappearing")
 }
 
@@ -100,13 +100,13 @@ do {
     store.requestSwitch(to: .samoyed, now: time(20))
     store.update(now: time(25))
     check(store.recoveryDates[.whiteCat] == time(10_802), "Other cat's deadline remains unchanged")
-    check(store.recoveryDates[.brownCat] == time(10_822), "Repeated injury updates only hit cat")
+    check(store.recoveryDates[.brownCat] == time(10_512), "Repeated impact shortens only the hit cat deadline")
     store.requestSwitch(to: .collie, now: time(30))
     check(store.transition?.kind == .sameSpecies, "Dogs greet dogs")
     store.update(now: time(35))
     check(store.currentID == .collie, "Dog handoff works")
-    store.update(now: time(10_802))
-    check(store.recoveryDates[.whiteCat] == nil && store.recoveryDates[.brownCat] != nil, "Recovery is independent")
+    store.update(now: time(10_512))
+    check(store.recoveryDates[.whiteCat] != nil && store.recoveryDates[.brownCat] == nil, "Recovery is independent")
 }
 
 // Restore a transition before impact, after completion, or after entire recovery.
@@ -155,14 +155,14 @@ do {
     store.update(now: time(15))
     store.requestSwitch(to: .collie, now: time(20))
     store.update(now: time(25))
-    store.update(now: time(10_802))
+    store.update(now: time(10_509))
     check(store.currentID == .collie, "Auto-return chooses latest injured cat")
-    store.requestSwitch(to: .samoyed, now: time(10_820))
-    store.update(now: time(10_822))
+    store.requestSwitch(to: .samoyed, now: time(10_510))
+    store.update(now: time(10_512))
     check(store.transition != nil && store.currentID == .collie, "Recovery waits for ongoing handoff")
-    store.update(now: time(10_825))
-    check(store.currentID == .brownCat && store.recoveryDates.isEmpty, "Latest cat returns without another fight")
-    let reopened = PetStore(defaults: defaults, now: time(10_826))
+    store.update(now: time(10_515))
+    check(store.currentID == .brownCat && store.recoveryDates[.brownCat] == nil && store.recoveryDates[.whiteCat] != nil, "Latest cat returns without another fight")
+    let reopened = PetStore(defaults: defaults, now: time(10_516))
     check(reopened.autoReturn && reopened.currentID == .brownCat, "Automatic-return preference and outcome persist")
 }
 do {
@@ -216,6 +216,9 @@ do {
     check(reopened.recoveryDates[.whiteCat] == time(10_902), "Portable recovery deadline survives relaunch")
     check(reopened.remainingRecovery(for: .whiteCat, now: time(110)) == 10_792, "Portable recovery includes time away")
     check(secondDefaults.data(forKey: PetStore.storageKey) == nil, "Portable restore does not populate host defaults")
+    check(reopened.pat(.whiteCat, now: time(110)), "Portable state supports a five-minute pat reduction")
+    let patted = PetStore(defaults: firstDefaults, now: time(111), stateURL: file)
+    check(patted.recoveryDates[.whiteCat] == time(10_602), "Pat reduction survives a portable-file reload on another host")
     reopened.update(now: time(10_902))
     let healed = PetStore(defaults: firstDefaults, now: time(10_903), stateURL: file)
     check(healed.recoveryDates.isEmpty && healed.currentID == .golden, "Healing is saved to portable JSON")
@@ -247,4 +250,105 @@ do {
     check(defaults.data(forKey: PetStore.storageKey) == nil, "Portable failure never silently switches to host storage")
 }
 
-print("PASS: \(assertionCount) checks — handoffs, conflicts, injured selection, recovery, host and portable persistence")
+// Each pat on an already-wounded cat subtracts five minutes; healthy pets stay healthy.
+do {
+    let (store, defaults) = freshStore()
+    check(!store.pat(.whiteCat, now: epoch), "Patting a healthy cat does not start an injury")
+    check(!store.pat(.golden, now: epoch), "Patting a dog does not change recovery")
+    store.requestSwitch(to: .golden, now: epoch)
+    store.update(now: time(2))
+    check(store.pat(.whiteCat, now: time(2)), "A pat on a wounded cat is counted")
+    check(store.remainingRecovery(for: .whiteCat, now: time(2)) == 10_500, "One pat removes exactly five minutes")
+    let reopened = PetStore(defaults: defaults, now: time(2))
+    check(reopened.recoveryDates[.whiteCat] == time(10_502), "A pat reduction is persisted")
+    for _ in 2...36 { check(reopened.pat(.whiteCat, now: time(2)), "Each of 36 pats counts once") }
+    check(reopened.recoveryDates[.whiteCat] == nil, "Thirty-six pats completely heal a new three-hour injury")
+    check(!reopened.pat(.whiteCat, now: time(2)), "Additional pats after healing have no effect")
+    check(reopened.remainingRecovery(for: .whiteCat, now: time(2)) == 0, "Recovery never becomes negative")
+    let healed = PetStore(defaults: defaults, now: time(2))
+    check(healed.recoveryDates[.whiteCat] == nil, "Healing through pats survives relaunch")
+}
+
+// Repeated dog impacts shorten the existing deadline once, including across restart.
+do {
+    let (store, defaults) = freshStore()
+    store.requestSwitch(to: .golden, now: epoch)
+    store.update(now: time(5))
+    store.requestSwitch(to: .whiteCat, now: time(10))
+    store.update(now: time(12))
+    check(store.recoveryDates[.whiteCat] == time(10_502), "Second impact subtracts 300 seconds")
+    let reopened = PetStore(defaults: defaults, now: time(12.5))
+    reopened.update(now: time(13))
+    check(reopened.recoveryDates[.whiteCat] == time(10_502), "Impact flag prevents repeated frame/relaunch deductions")
+    reopened.update(now: time(15))
+    reopened.requestSwitch(to: .collie, now: time(20))
+    reopened.update(now: time(22))
+    check(reopened.recoveryDates[.whiteCat] == time(10_202), "Third distinct impact subtracts another 300 seconds")
+}
+
+// A pat or repeated impact with <=5 minutes remaining heals immediately.
+do {
+    let (store, _) = freshStore()
+    store.requestSwitch(to: .golden, now: epoch)
+    store.update(now: time(5))
+    check(store.pat(.whiteCat, now: time(10_700)), "A pat counts when fewer than five minutes remain")
+    check(store.recoveryDates[.whiteCat] == nil, "A short remaining duration is clamped to healed")
+    check(!store.pat(.whiteCat, now: time(10_800)), "No reduction after healing")
+}
+do {
+    let (store, _) = freshStore()
+    store.requestSwitch(to: .golden, now: epoch)
+    store.update(now: time(5))
+    store.requestSwitch(to: .whiteCat, now: time(10_500))
+    store.update(now: time(10_502))
+    check(store.recoveryDates[.whiteCat] == nil, "Repeated impact at exactly five minutes remaining heals immediately")
+    store.update(now: time(10_505))
+    store.requestSwitch(to: .collie, now: time(10_510))
+    store.update(now: time(10_512))
+    check(store.recoveryDates[.whiteCat] == time(21_312), "A new hit after complete healing starts a new three-hour injury")
+}
+
+// Delayed frames use impact time, not processing time, to classify an existing wound.
+do {
+    let (store, defaults) = freshStore()
+    store.requestSwitch(to: .golden, now: epoch)
+    store.update(now: time(5))
+    store.requestSwitch(to: .whiteCat, now: time(10))
+    let reopened = PetStore(defaults: defaults, now: time(11_000))
+    check(reopened.recoveryDates[.whiteCat] == nil, "An overdue repeat impact does not create a fresh injury")
+    check(reopened.currentID == .whiteCat, "Overdue switch still completes")
+}
+do {
+    let (store, _) = freshStore()
+    store.requestSwitch(to: .golden, now: epoch)
+    store.update(now: time(5))
+    store.requestSwitch(to: .whiteCat, now: time(10_801))
+    store.update(now: time(10_803))
+    check(store.recoveryDates[.whiteCat] == time(21_603), "Impact after the old deadline starts a new three-hour injury")
+}
+
+// Overdue cleanup and simultaneous impact/pat share one save, without double-counting.
+final class CountingDefaults: UserDefaults {
+    var stateWrites = 0
+    override func set(_ value: Any?, forKey defaultName: String) {
+        if defaultName == PetStore.storageKey { stateWrites += 1 }
+        super.set(value, forKey: defaultName)
+    }
+}
+do {
+    let suite = "PawShiftTests.\(UUID().uuidString)"
+    suites.append(suite)
+    let defaults = CountingDefaults(suiteName: suite)!
+    let store = PetStore(defaults: defaults, now: epoch)
+    store.requestSwitch(to: .golden, now: epoch)
+    let before = defaults.stateWrites
+    check(store.pat(.whiteCat, now: time(2)), "An impact and a pat at the same time each apply once")
+    check(store.recoveryDates[.whiteCat] == time(10_502), "Simultaneous pat subtracts from the first injury")
+    check(defaults.stateWrites == before + 1, "One pat operation performs only one durable save")
+    store.update(now: time(3))
+    check(store.recoveryDates[.whiteCat] == time(10_502), "The next frame cannot reapply the same impact")
+    check(!store.pat(.whiteCat, now: time(10_502)), "A naturally expired wound cannot be patted")
+    check(store.recoveryDates[.whiteCat] == nil, "Overdue injury is cleaned up by pat")
+}
+
+print("PASS: \(assertionCount) checks — handoffs, repeat impacts, pats, deadlines and portable persistence")

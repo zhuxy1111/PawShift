@@ -85,15 +85,38 @@ namespace PawShift
         }
         public string Select(string id, double now)
         {
-            Update(now);
-            if (!Pets.Valid(id)) return "Choose one of the six pets.";
-            if (Data.transition != null) return "One moment, the handoff is still happening.";
-            if (Data.currentID == id) return Pets.Name(id) + " is already here with you.";
-            Data.transition = new SavedTransition { from = Data.currentID, to = id, startedAt = now };
-            Save();
-            return Pets.Cat(Data.currentID) == Pets.Cat(id) ? "A little paw bump. Your next companion is arriving." : "A playful swat, a little bandage, and a new shift.";
+            bool changed = Advance(now);
+            try
+            {
+                if (!Pets.Valid(id)) return "Choose one of the six pets.";
+                if (Data.transition != null) return "One moment, the handoff is still happening.";
+                if (Data.currentID == id) return Pets.Name(id) + " is already here with you.";
+                Data.transition = new SavedTransition { from = Data.currentID, to = id, startedAt = now };
+                changed = true;
+                return Pets.Cat(Data.currentID) == Pets.Cat(id) ? "A little paw bump. Your next companion is arriving." : "A playful swat, a little bandage, and a new shift.";
+            }
+            finally { if (changed) Save(); }
+        }
+        public bool Pat(string id, double now, double maximumDeadline = Double.MaxValue)
+        {
+            bool changed = Advance(now);
+            try
+            {
+                double deadline;
+                if (!Data.recoveryUntil.TryGetValue(id, out deadline) || deadline <= now || deadline > maximumDeadline) return false;
+                double reduced = deadline - 300;
+                if (reduced <= now) Data.recoveryUntil.Remove(id); else Data.recoveryUntil[id] = reduced;
+                changed = true; return true;
+            }
+            finally { if (changed) Save(); }
         }
         public bool Update(double now)
+        {
+            bool changed = Advance(now);
+            if (changed) Save();
+            return changed;
+        }
+        private bool Advance(double now)
         {
             bool changed = false;
             SavedTransition tr = Data.transition;
@@ -103,7 +126,9 @@ namespace PawShift
                 if (Pets.Cat(tr.from) != Pets.Cat(tr.to) && !tr.injuryApplied && t >= 2)
                 {
                     string cat = Pets.Cat(tr.from) ? tr.from : tr.to;
-                    Data.recoveryUntil[cat] = tr.startedAt + 2 + 10800;
+                    double impact = tr.startedAt + 2, deadline;
+                    Data.recoveryUntil[cat] = Data.recoveryUntil.TryGetValue(cat, out deadline) && deadline > impact
+                        ? deadline - 300 : impact + 10800;
                     Data.currentID = Pets.Cat(tr.from) ? tr.to : tr.from;
                     tr.injuryApplied = true; changed = true;
                 }
@@ -112,7 +137,6 @@ namespace PawShift
             List<string> healed = new List<string>();
             foreach (KeyValuePair<string, double> entry in Data.recoveryUntil) if (entry.Value <= now) healed.Add(entry.Key);
             foreach (string id in healed) { Data.recoveryUntil.Remove(id); changed = true; }
-            if (changed) Save();
             return changed;
         }
         public void Save()
@@ -256,6 +280,12 @@ namespace PawShift
         }
         public void Tap() { LastTap = Now; TapSide = 1 - TapSide; }
         public void PetEyes() { HappyUntil = Now + 2.1; }
+        public void Pat(string id, double maximumDeadline = Double.MaxValue)
+        {
+            if (Store.Pat(id, Pets.Now, maximumDeadline))
+                Notice = Store.Remaining(id, Pets.Now) > 0 ? Pets.Name(id) + " feels better. Five minutes less to heal." : Pets.Name(id) + " is all healed!";
+            House.RefreshState();
+        }
         public void ShowHouse() { House.Show(); House.WindowState = FormWindowState.Normal; House.Activate(); }
         public void ToggleHidden() { Hidden = !Hidden; if (Hidden) Pet.Hide(); else { Pet.Show(); Pet.Render(); } House.RefreshState(); }
         public void SetKeyboard(bool enabled) { Store.Data.keyboardEnabled = enabled; Store.Save(); }
@@ -296,13 +326,18 @@ namespace PawShift
     internal sealed class PetWindow : Form
     {
         private readonly CompanionContext app;
-        private bool dragging;
+        private bool dragging, pointerDown, pressedEye, doubleBody;
+        private string pressedActor, pendingPatActor;
+        private double pendingPatDeadline;
+        private readonly System.Windows.Forms.Timer patTimer = new System.Windows.Forms.Timer();
         private Point dragStart, windowStart;
         private readonly ContextMenuStrip petMenu;
         public PetWindow(CompanionContext context)
         {
             app = context; FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true;
             StartPosition = FormStartPosition.Manual; Text = "PawShift companion"; petMenu = app.Menu(true);
+            patTimer.Interval = Math.Max(1, SystemInformation.DoubleClickTime + 10);
+            patTimer.Tick += delegate { CommitPendingPat(); };
             Size = new Size((int)(640 * app.Store.Data.scale), (int)(340 * app.Store.Data.scale));
             if (app.Store.Data.hasPosition) Location = new Point(app.Store.Data.windowX, app.Store.Data.windowY); else MoveToCorner(false);
             Constrain();
@@ -444,23 +479,86 @@ namespace PawShift
                 if (screen != IntPtr.Zero) Native.ReleaseDC(IntPtr.Zero, screen);
             }
         }
+        private void CancelPendingPat()
+        {
+            patTimer.Stop(); pendingPatActor = null;
+        }
+        private void CommitPendingPat()
+        {
+            patTimer.Stop(); string id = pendingPatActor; pendingPatActor = null;
+            if (id == null || app.Quitting) return;
+            // Never turn a healthy click into care for an injury that happened later,
+            // or apply an old click to a new wound created after the old one healed.
+            app.Pat(id, pendingPatDeadline);
+        }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
             if (e.Button == MouseButtons.Right) { petMenu.Show(this, e.Location); return; }
             if (e.Button != MouseButtons.Left) return;
             float scale = (float)app.Store.Data.scale; PointF point = new PointF(e.X / scale, e.Y / scale);
-            foreach (Actor actor in Actors(Pets.Now))
+            pressedActor = null; pressedEye = false; doubleBody = false; dragging = false;
+            // The label opens the house; it is not a petting target.
+            if (point.Y >= 307) { CancelPendingPat(); app.ShowHouse(); return; }
+            List<Actor> actors = Actors(Pets.Now);
+            for (int i = actors.Count - 1; i >= 0; i--)
             {
-                if (new RectangleF(actor.X + 64, 144, 46, 42).Contains(point) || new RectangleF(actor.X + 130, 144, 46, 42).Contains(point))
-                { app.PetEyes(); return; }
+                Actor actor = actors[i];
+                if (!new RectangleF(actor.X + 20, 78, 200, 222).Contains(point)) continue;
+                pressedActor = actor.ID;
+                pressedEye = new RectangleF(actor.X + 64, 144, 46, 42).Contains(point)
+                    || new RectangleF(actor.X + 130, 144, 46, 42).Contains(point);
+                break;
             }
-            if (e.Clicks > 1 || point.Y >= 307) { app.ShowHouse(); return; }
-            dragging = true; dragStart = Cursor.Position; windowStart = Location; Capture = true;
+            if (pressedActor == null) return;
+            doubleBody = !pressedEye && e.Clicks > 1;
+            if (doubleBody) CancelPendingPat(); else CommitPendingPat();
+            pointerDown = true; dragStart = Cursor.Position; windowStart = Location; Capture = true;
         }
-        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (dragging) { Point p = Cursor.Position; Location = new Point(windowStart.X + p.X - dragStart.X, windowStart.Y + p.Y - dragStart.Y); } }
-        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); if (dragging) { dragging = false; Capture = false; Constrain(); SavePosition(); } }
-        protected override void Dispose(bool disposing) { if (disposing) petMenu.Dispose(); base.Dispose(disposing); }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (!pointerDown) return;
+            Point p = Cursor.Position;
+            Size threshold = SystemInformation.DragSize;
+            if (!dragging && (Math.Abs(p.X - dragStart.X) > threshold.Width / 2 || Math.Abs(p.Y - dragStart.Y) > threshold.Height / 2))
+                dragging = true;
+            if (dragging) Location = new Point(windowStart.X + p.X - dragStart.X, windowStart.Y + p.Y - dragStart.Y);
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left || !pointerDown) return;
+            Point releasedAt = Cursor.Position; Size threshold = SystemInformation.DragSize;
+            if (Math.Abs(releasedAt.X - dragStart.X) > threshold.Width / 2 || Math.Abs(releasedAt.Y - dragStart.Y) > threshold.Height / 2) dragging = true;
+            pointerDown = false; Capture = false;
+            string target = pressedActor; pressedActor = null;
+            if (dragging) { dragging = false; Constrain(); SavePosition(); return; }
+            if (doubleBody) { app.ShowHouse(); return; }
+            if (target == null) return;
+            if (pressedEye)
+            {
+                // Each eye release is one pat, even during rapid repeated clicks.
+                app.PetEyes(); app.Pat(target); return;
+            }
+            // A body single click waits for the system's double-click window.
+            app.Store.Update(Pets.Now);
+            double deadline;
+            if (app.Store.Data.recoveryUntil.TryGetValue(target, out deadline) && deadline > Pets.Now)
+            {
+                pendingPatActor = target; pendingPatDeadline = deadline; patTimer.Start();
+            }
+        }
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture && pointerDown) { pointerDown = false; dragging = false; pressedActor = null; }
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { patTimer.Stop(); patTimer.Dispose(); petMenu.Dispose(); }
+            base.Dispose(disposing);
+        }
     }
 
     internal sealed class PetCard : Control
@@ -518,7 +616,7 @@ namespace PawShift
             foreach (string id in Pets.IDs) { PetCard card = new PetCard(app, id); cards.Add(card); grid.Controls.Add(card); }
             layout.Controls.Add(grid);
             notice.AutoSize = true; notice.MaximumSize = new Size(590, 0); notice.Margin = new Padding(0, 4, 0, 7); layout.Controls.Add(notice);
-            Label rules = Label("Same species: a paw bump. Cats and dogs: a swat and a bandage.\nInjured cats can still join you. Wounds heal after 3 hours.", 9, FontStyle.Regular); rules.ForeColor = Color.FromArgb(119, 104, 132); layout.Controls.Add(rules);
+            Label rules = Label("Same species: a paw bump. First dog swat: a 3-hour wound.\nEach later swat or gentle click while injured removes 5 minutes.\nInjured cats can still join you; reaching zero heals them immediately.", 9, FontStyle.Regular); rules.ForeColor = Color.FromArgb(119, 104, 132); layout.Controls.Add(rules);
             FlowLayoutPanel options = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 8, 0, 0) };
             CheckBox keyboard = new CheckBox { Text = "Type together", AutoSize = true, Checked = app.Store.Data.keyboardEnabled, Margin = new Padding(0, 8, 16, 0) };
             keyboard.CheckedChanged += delegate { app.SetKeyboard(keyboard.Checked); }; options.Controls.Add(keyboard);

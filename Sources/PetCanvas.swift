@@ -4,6 +4,10 @@ final class PetCanvas: NSView {
     weak var controller: PetController?
     var dragAnchor: NSPoint?
     var windowAnchor: NSPoint?
+    private var pressedPet: PetID?
+    private var pressedEye = false
+    private var dragged = false
+    private var pendingBodyPat: DispatchWorkItem?
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -140,22 +144,47 @@ final class PetCanvas: NSView {
     override func mouseDown(with event: NSEvent) {
         guard let c = controller else { return }
         if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
-        let point = convert(event.locationInWindow, from: nil)
-        let p = CGPoint(x: point.x / c.scale, y: point.y / c.scale)
-        if actors(at: Date()).contains(where: { PetRenderer.eyeRects(in: $0.rect).contains(where: { $0.insetBy(dx: -5, dy: -5).contains(p) }) }) {
-            c.petEyes(); return
+        let local = convert(event.locationInWindow, from: nil)
+        let point = CGPoint(x: local.x / c.scale, y: local.y / c.scale)
+        if point.y > 307 { c.openControls?(); return }
+        guard let actor = actors(at: Date()).reversed().first(where: {
+            CGRect(x: $0.x + 24, y: $0.rect.minY + 18, width: 192, height: 223).contains(point)
+        }) else { return }
+        pressedEye = PetRenderer.eyeRects(in: actor.rect).contains { $0.insetBy(dx: -5, dy: -5).contains(point) }
+        if !pressedEye && event.clickCount == 2 {
+            pendingBodyPat?.cancel(); pendingBodyPat = nil
+            c.openControls?(); return
         }
-        if event.clickCount == 2 || p.y > 307 { c.openControls?(); return }
-        c.isDragging = true; dragAnchor = NSEvent.mouseLocation; windowAnchor = window?.frame.origin
+        pressedPet = actor.id
+        dragged = false
+        c.isDragging = true
+        dragAnchor = NSEvent.mouseLocation
+        windowAnchor = window?.frame.origin
     }
     override func mouseDragged(with event: NSEvent) {
         guard let dragAnchor, let windowAnchor else { return }
         let p = NSEvent.mouseLocation
-        window?.setFrameOrigin(NSPoint(x: windowAnchor.x + p.x - dragAnchor.x, y: windowAnchor.y + p.y - dragAnchor.y))
+        let dx = p.x - dragAnchor.x, dy = p.y - dragAnchor.y
+        if hypot(dx, dy) < 4 && !dragged { return }
+        dragged = true
+        if !pressedEye { window?.setFrameOrigin(NSPoint(x: windowAnchor.x + dx, y: windowAnchor.y + dy)) }
     }
     override func mouseUp(with event: NSEvent) {
-        dragAnchor = nil; windowAnchor = nil
-        controller?.isDragging = false; controller?.constrainPosition()
+        guard let c = controller, let pet = pressedPet else { return }
+        defer {
+            dragAnchor = nil; windowAnchor = nil; pressedPet = nil; pressedEye = false
+            c.isDragging = false
+        }
+        if dragged { c.constrainPosition(); return }
+        if pressedEye { c.petEyes(); c.pat(pet); return }
+        // Keep an ordinary double-click available for opening the clubhouse.
+        guard let originalDeadline = c.store.recoveryDates[pet], originalDeadline > Date() else { return }
+        let pat = DispatchWorkItem { [weak c] in
+            guard let c, let deadline = c.store.recoveryDates[pet], deadline <= originalDeadline else { return }
+            c.pat(pet)
+        }
+        pendingBodyPat = pat
+        DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: pat)
     }
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()

@@ -1,7 +1,11 @@
-PawShift 桌宠 · 使用说明
+PawShift 1.1.0 桌宠 · 使用说明
+
+官方下载页（可直接转发给朋友）
+https://pawshift-pet-downloads.zhuxy.chatgpt.site/
+朋友可在网页上直接选择 Mac 或 Windows，下载后请完整解压。
 
 一、启动
-1. 插入 Lenovo 移动硬盘，打开 PawShift 文件夹。
+1. 打开 Lenovo 移动硬盘里的 PawShift 文件夹，或先解压下载到电脑的对应系统 ZIP。
 2. Mac 双击 START (Mac).command，也可直接双击 PawShift.app。
 3. Windows 双击 START (Windows).bat，等待几秒，桌宠和选择窗口会出现。
    Windows 启动时使用系统自带的 PowerShell/.NET，不需要安装 Python 或 Node。
@@ -19,8 +23,10 @@ Sunny 金毛，Snowball 萨摩耶，Oreo 边牧。
 
 三、伤口
 猫头上会有 5 处红色伤痕：3 处贴创可贴，2 处保留红印。
-受伤期间也可以选择猫出场。每只猫从最近一次被拍后计时 3 小时恢复。
-再次被拍会重新计时；同类切换不会重置时间。
+健康猫首次被狗拍到，开始 3 小时恢复，期间仍能选择出场。
+单击受伤猫的身体或眼睛，或者狗再次拍到这只猫，每次会从当前剩余时间减去 5 分钟。
+比如剩 40 分钟时拍一次变为 35 分钟。剩余不足 5 分钟时再拍一次就立刻痊愈。
+身体双击用于打开小屋；拖动身体只移动宠物。
 关闭软件、睡眠期间也计时，恢复不会自动换掉当前宠物。
 
 四、互动
@@ -54,9 +60,12 @@ Windows：Windows 10/11，系统自带 Windows PowerShell 5.1 和 .NET Framework
 Mac 伤口数据在 Data/state.json；Windows 在 Data/windows-state.json。
 两套系统分别保存状态，暂不互相同步，但各自可以随硬盘带走。
 
-Mac 已编译并实测启动、切换、停止，69 项状态/存储检查通过。
+Mac 已编译并实测启动、切换、停止，状态和存储测试包含轻拍、重复被狗拍到和即时痊愈。
 Windows 文件已编写与审查，但当前只有 Mac，尚未在 Windows 真机运行验证。
 如 Windows 显示错误，请保留错误提示，便于继续修复。
 
 界面全英文，手写字体，淡紫色背景，深灰紫文字。
 源码、普通角色预览、受伤预览均附在文件夹中。
+
+喜欢这六只桌宠的话，欢迎在 GitHub 给 PawShift 点颗 Star。
+https://github.com/zhuxy1111/PawShift

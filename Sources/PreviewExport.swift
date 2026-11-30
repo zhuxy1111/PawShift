@@ -50,7 +50,7 @@ func exportWoundedPreview(to path: String) throws {
         PetExport.color(0xF2EDFA).setFill()
         NSBezierPath(rect: CGRect(x: 0, y: 0, width: 900, height: 410)).fill()
         PetExport.text("A little patched up.", x: 24, y: 18, size: 27, weight: .semibold, color: ink)
-        PetExport.text("Five little scratches. Three bandages. Back to normal in 3 hours.", x: 25, y: 57, size: 13, color: accent)
+        PetExport.text("First bop: 3 hours. Each pat or repeat bop saves 5 minutes.", x: 25, y: 57, size: 13, color: accent)
         for (index, pet) in [PetID.whiteCat, .brownCat, .blackCat].enumerated() {
             let x = CGFloat(20 + index * 290)
             PetExport.rounded(CGRect(x: x, y: 89, width: 280, height: 301), radius: 20, color: .white.withAlphaComponent(0.64))

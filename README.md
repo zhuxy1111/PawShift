@@ -1,10 +1,14 @@
-# PawShift
+# PawShift 1.1.0
 
 Six scruffy little desktop companions, drawn in code. English interface, handwritten lettering, a lavender clubhouse, and transparent native desktop windows for macOS and Windows.
 
+Working hard (or hardly working)? Either way, your desk buddy is here.
+
+[Download PawShift for Mac or Windows](https://pawshift-pet-downloads.zhuxy.chatgpt.site/). Choose your platform, extract the ZIP, then open the START file for your computer. Both editions include the same six pets. If you enjoy the project, [give PawShift a Star on GitHub](https://github.com/zhuxy1111/PawShift).
+
 ## Start from your drive
 
-1. Open the **PawShift** folder on your Lenovo drive.
+1. Open your extracted **PawShift-Mac** or **PawShift-Windows** folder, or the **PawShift** folder on the portable drive.
 2. On **Mac**, double-click **START (Mac).command** or **PawShift.app**. On **Windows**, double-click **START (Windows).bat**. No package manager or internet connection is needed. Windows uses its built-in PowerShell and .NET Framework to compile the included C# source in memory at launch; allow a few seconds on first launch.
 3. Pick a pet in the clubhouse. Closing the clubhouse keeps your companion running. Click the paw in the menu bar to reopen it.
 
@@ -31,7 +35,7 @@ Keep the entire folder together. Mac saves pet state in `Data/state.json` using 
 
 - **Same species:** the next pet walks over, they high-five, and the previous one leaves. A handover lasts five seconds; repeated selections wait until it finishes.
 - **Cat meets dog:** the dog bops the cat. The cat gets a cartoon scratch and bandage, then retreats. Your selected pet always ends up on duty. When switching from dog to cat, the cat returns with its bandage after retreating.
-- **Recovery:** each cat heals three hours after its latest bop. Injured cats can still be selected. There are five red marks on the head: three covered with bandages and two visible. Same-species switches preserve the existing deadline; another bop restarts that cat’s three-hour timer. Recovery continues while the app is closed or the computer sleeps, and healing never forces a pet switch.
+- **Recovery:** a healthy cat begins a three-hour recovery on the first dog bop. Injured cats can still be selected. There are five red marks on the head: three covered with bandages and two visible. Each single pat on the injured cat’s body or eyes, or another dog bop while injured, takes five minutes off the time left. At zero the cat heals immediately. Same-species handovers preserve the deadline. Recovery continues while the app is closed or the computer sleeps, and healing never forces a pet switch.
 - **Typing:** your companion taps its little keyboard along with you. `Try a tap` previews the motion without permission.
 - **Eyes:** pupils follow the pointer. Tap either eye for a happy squint and hearts.
 - **Move:** drag the body. Double-click the body or click its name tag to open the clubhouse. Right-click for a quick pet menu. Clear margins let pointer clicks through.
@@ -74,7 +78,7 @@ Render the actual character artwork without taking a desktop screenshot:
 
 ## Validation
 
-Mac: universal build completed; 69 deterministic state and persistence checks passed; the English clubhouse, both cross-species switch directions and the STOP command were exercised on this Mac. Full global typing still needs the user's Accessibility permission.
+Mac: universal build completed; 132 state and persistence checks passed, covering repeated pats, repeated dog bops, and immediate recovery; the English clubhouse, both cross-species switch directions and the STOP command were exercised on this Mac. Full global typing still needs the user's Accessibility permission.
 
 Windows: source and launchers reviewed, sprite files and dimensions checked. **This Mac has no Windows execution environment; the Windows app has not been runtime-tested here.** If Windows blocks launch or shows an error, preserve the error text so the cause can be diagnosed.
 
