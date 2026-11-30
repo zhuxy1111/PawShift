@@ -1,0 +1,62 @@
+PawShift 桌宠 · 使用说明
+
+一、启动
+1. 插入 Lenovo 移动硬盘，打开 PawShift 文件夹。
+2. Mac 双击 START (Mac).command，也可直接双击 PawShift.app。
+3. Windows 双击 START (Windows).bat，等待几秒，桌宠和选择窗口会出现。
+   Windows 启动时使用系统自带的 PowerShell/.NET，不需要安装 Python 或 Node。
+
+Mac 和 Windows 的双击文件格式不同，所以各有一个 START 和 STOP 入口。
+Mac 程序会自动适配 Intel/Apple 芯片；Windows 会使用本机的系统运行环境。
+
+二、切换宠物
+点击宠物小屋中的卡片。英文名字分别是：
+Mochi 白猫，Cocoa 棕猫，Sesame 黑猫；
+Sunny 金毛，Snowball 萨摩耶，Oreo 边牧。
+同物种交班会碰爪；猫狗交接时狗拍猫，猫带伤退开。
+最终留在桌面的是你选择的宠物。从狗切到猫时，猫退开后会带伤回来。
+每次交接约 5 秒，这段时间等动画完成再切换。
+
+三、伤口
+猫头上会有 5 处红色伤痕：3 处贴创可贴，2 处保留红印。
+受伤期间也可以选择猫出场。每只猫从最近一次被拍后计时 3 小时恢复。
+再次被拍会重新计时；同类切换不会重置时间。
+关闭软件、睡眠期间也计时，恢复不会自动换掉当前宠物。
+
+四、互动
+拖动身体：移动位置。
+点击眼睛：闭眼、露出享受表情和爱心。
+移动鼠标：眼睛跟随光标。
+Try a tap：预览敲键盘动作。
+Pet size：调整大小。
+右键宠物：打开快捷菜单。
+关闭选择窗口：桌宠继续留在桌面。
+通过右键菜单或菜单栏/托盘图标重新打开小屋。
+
+五、让宠物跟随键盘
+Mac：点击 Type together 旁边的 Enable，然后到
+系统设置 → 隐私与安全性 → 辅助功能，允许 PawShift。
+每台 Mac 第一次都需要单独允许；如开启后仍无反应，退出桌宠再打开。
+Windows：Type together 勾选时跟随敲击。
+程序只用按键发生/按下状态触发动作，不读取或保存你输入的文字。
+
+六、结束
+Mac 双击 STOP (Mac).command。
+Windows 双击 STOP (Windows).bat。
+也可以点击小屋里的 Quit。
+等桌宠和菜单栏/托盘图标消失后，再安全弹出移动硬盘。
+
+七、保存与兼容性
+整个 PawShift 文件夹要一起保留，不要只拿走启动文件。
+Mac：macOS 14 或更新版本，支持 Intel 和 Apple 芯片。
+Windows：Windows 10/11，系统自带 Windows PowerShell 5.1 和 .NET Framework 4.8。
+公司管理的电脑可能禁止 PowerShell 运行或编译程序。
+Mac 伤口数据在 Data/state.json；Windows 在 Data/windows-state.json。
+两套系统分别保存状态，暂不互相同步，但各自可以随硬盘带走。
+
+Mac 已编译并实测启动、切换、停止，69 项状态/存储检查通过。
+Windows 文件已编写与审查，但当前只有 Mac，尚未在 Windows 真机运行验证。
+如 Windows 显示错误，请保留错误提示，便于继续修复。
+
+界面全英文，手写字体，淡紫色背景，深灰紫文字。
+源码、普通角色预览、受伤预览均附在文件夹中。

@@ -1,0 +1,63 @@
+{
+  "blackCatPupilColor" : "#171720",
+  "closedEyePoses" : [
+    "happy",
+    "injuredHappy"
+  ],
+  "filename" : "{petID}-{pose}.png",
+  "gazeTravel" : {
+    "x" : 4.5,
+    "y" : 3.5
+  },
+  "highlight" : {
+    "height" : 2.5,
+    "topY" : 101,
+    "width" : 2,
+    "xRelativeToPupilCenter" : -2
+  },
+  "irisIncluded" : true,
+  "leftPupil" : {
+    "centerX" : 87,
+    "centerY" : 106,
+    "height" : 15,
+    "width" : 8
+  },
+  "logicalSize" : [
+    240,
+    250
+  ],
+  "petIDs" : [
+    "whiteCat",
+    "brownCat",
+    "blackCat",
+    "golden",
+    "samoyed",
+    "collie"
+  ],
+  "pixelSize" : [
+    480,
+    500
+  ],
+  "poses" : [
+    "idle",
+    "happy",
+    "injured",
+    "injuredHappy",
+    "tap0",
+    "tap1",
+    "injuredTap0",
+    "injuredTap1",
+    "greet",
+    "swat",
+    "injuredGreet",
+    "injuredSwat"
+  ],
+  "pupilColor" : "#33313B",
+  "pupilsOmitted" : true,
+  "rightPupil" : {
+    "centerX" : 153,
+    "centerY" : 105.25,
+    "height" : 13.5,
+    "width" : 8
+  }
+}

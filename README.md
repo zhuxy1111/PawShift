@@ -1,0 +1,81 @@
+# PawShift
+
+Six scruffy little desktop companions, drawn in code. English interface, handwritten lettering, a lavender clubhouse, and transparent native desktop windows for macOS and Windows.
+
+## Start from your drive
+
+1. Open the **PawShift** folder on your Lenovo drive.
+2. On **Mac**, double-click **START (Mac).command** or **PawShift.app**. On **Windows**, double-click **START (Windows).bat**. No package manager or internet connection is needed. Windows uses its built-in PowerShell and .NET Framework to compile the included C# source in memory at launch; allow a few seconds on first launch.
+3. Pick a pet in the clubhouse. Closing the clubhouse keeps your companion running. Click the paw in the menu bar to reopen it.
+
+Use **STOP (Mac).command** or **STOP (Windows).bat** to end the app. These stop this portable copy, rather than terminating unrelated applications. The clubhouse and tray/menu-bar icon also have a **Quit** action.
+
+The Mac build is universal: **Intel and Apple Silicon Macs running macOS 14 or later** choose their own architecture automatically. The Windows launcher targets **Windows 10/11 with built-in Windows PowerShell 5.1 and .NET Framework 4.8**; it compiles for the installed runtime automatically. It does not change PowerShell execution policy. A managed work computer may restrict PowerShell or runtime compilation.
+
+macOS and Windows use different double-click file formats, so each has its own clearly named START and STOP file. There is no single double-click binary that runs natively on both operating systems.
+
+Keep the entire folder together. Mac saves pet state in `Data/state.json` using the `.pawshift-portable` marker; Windows saves in `Data/windows-state.json`. State follows the drive between computers of the same OS. **Mac and Windows maintain independent selections and healing timers.** Mac window position, scale, and permissions remain specific to each Mac. Windows settings live with its state file. Quit PawShift before ejecting the drive.
+
+## Meet the crew
+
+| Name | Companion |
+| --- | --- |
+| Mochi | White cat |
+| Cocoa | Brown cat |
+| Sesame | Black cat |
+| Sunny | Yellow golden retriever |
+| Snowball | White Samoyed |
+| Oreo | Black-and-white border collie |
+
+## Little rituals
+
+- **Same species:** the next pet walks over, they high-five, and the previous one leaves. A handover lasts five seconds; repeated selections wait until it finishes.
+- **Cat meets dog:** the dog bops the cat. The cat gets a cartoon scratch and bandage, then retreats. Your selected pet always ends up on duty. When switching from dog to cat, the cat returns with its bandage after retreating.
+- **Recovery:** each cat heals three hours after its latest bop. Injured cats can still be selected. There are five red marks on the head: three covered with bandages and two visible. Same-species switches preserve the existing deadline; another bop restarts that cat’s three-hour timer. Recovery continues while the app is closed or the computer sleeps, and healing never forces a pet switch.
+- **Typing:** your companion taps its little keyboard along with you. `Try a tap` previews the motion without permission.
+- **Eyes:** pupils follow the pointer. Tap either eye for a happy squint and hearts.
+- **Move:** drag the body. Double-click the body or click its name tag to open the clubhouse. Right-click for a quick pet menu. Clear margins let pointer clicks through.
+
+## Enable typing in other apps
+
+Choose **Enable** beside **Type together**, then allow **PawShift** in **System Settings → Privacy & Security → Accessibility**. This is a per-Mac system permission, so a new Mac needs its own approval. The app checks for permission changes automatically. If macOS still withholds events after permission is granted, quit and reopen PawShift.
+
+Only the occurrence of a key-down event triggers the animation. The code does not access event characters, record typed text, or transmit data. macOS may withhold events during secure text entry. Pointer tracking and petting work without this permission. See [Apple’s event-monitor documentation](https://developer.apple.com/documentation/appkit/nsevent/addglobalmonitorforevents(matching:handler:)). Windows observes key pressed/released states through its native API; very brief taps can be missed between polls. It does not read text.
+
+This local build is ad-hoc signed, rather than distributed through the App Store or notarized with a Developer ID. Another Mac’s security policy may require its owner to approve the app before first use.
+
+## Build and check
+
+Building from source requires Xcode or Apple Command Line Tools with Swift. Running the already-built app does not.
+
+```sh
+./build.sh
+./test.sh
+open PawShift.app
+```
+
+Render the actual character artwork without taking a desktop screenshot:
+
+```sh
+./PawShift.app/Contents/MacOS/PawShift --render-preview preview.png
+```
+
+## Source map
+
+- `Sources/PetModel.swift` — selection, transitions, recovery deadlines, portable JSON persistence.
+- `Sources/PetRenderer.swift` — vector doodles, expressions, tails, tapping paws and wounds.
+- `Sources/PetCanvas.swift` — arrivals, high-fives, bops, exits, mouse tracking and dragging.
+- `Sources/App.swift` — transparent window, event monitoring, menu bar and app lifecycle.
+- `Sources/Controls.swift` — English clubhouse UI and handwritten typography.
+- `Sources/PreviewExport.swift` — preview sheet and application icon exports.
+- `Tests/main.swift` — deterministic state, persistence and recovery checks using simulated time.
+- `Windows/PawShift.cs` — native WinForms app, cursor eyes, global typing, portable state and per-pixel transparent window.
+- `Windows/Assets` — sprites exported directly from the same doodle artwork as the Mac app.
+
+## Validation
+
+Mac: universal build completed; 69 deterministic state and persistence checks passed; the English clubhouse, both cross-species switch directions and the STOP command were exercised on this Mac. Full global typing still needs the user's Accessibility permission.
+
+Windows: source and launchers reviewed, sprite files and dimensions checked. **This Mac has no Windows execution environment; the Windows app has not been runtime-tested here.** If Windows blocks launch or shows an error, preserve the error text so the cause can be diagnosed.
+
+Recovery uses the computer’s wall clock. Deliberately changing that clock changes the apparent remaining recovery time. The model tests cover the three-hour boundary using simulated dates; they do not require leaving the app open for three hours.
