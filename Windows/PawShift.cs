@@ -13,6 +13,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
@@ -210,9 +211,18 @@ namespace PawShift
                 }
                 if (t >= 5) { Data.currentID = tr.to; Data.transition = null; changed = true; }
             }
-            List<string> healed = new List<string>();
-            foreach (KeyValuePair<string, double> entry in Data.recoveryUntil) if (entry.Value <= now) healed.Add(entry.Key);
-            foreach (string id in healed) { Data.recoveryUntil.Remove(id); changed = true; }
+            List<string> healed = null;
+            foreach (KeyValuePair<string, double> entry in Data.recoveryUntil)
+            {
+                if (entry.Value > now) continue;
+                if (healed == null) healed = new List<string>();
+                healed.Add(entry.Key);
+            }
+            if (healed != null)
+            {
+                foreach (string id in healed) Data.recoveryUntil.Remove(id);
+                changed = true;
+            }
             return changed;
         }
         public void Save()
@@ -236,10 +246,18 @@ namespace PawShift
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; public POINT(int px, int py) { x = px; y = py; } }
         [StructLayout(LayoutKind.Sequential)] public struct SIZE { public int cx, cy; public SIZE(int w, int h) { cx = w; cy = h; } }
         [StructLayout(LayoutKind.Sequential, Pack = 1)] public struct BLENDFUNCTION { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
+        [StructLayout(LayoutKind.Sequential)] public struct BitmapInfoHeader
+        {
+            public uint headerSize;
+            public int width, height;
+            public ushort planes, bitCount;
+            public uint compression, imageSize;
+            public int xPixelsPerMeter, yPixelsPerMeter;
+            public uint colorsUsed, colorsImportant;
+        }
+        [DllImport("gdi32.dll", SetLastError = true)] public static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapInfoHeader info, uint usage, out IntPtr bits, IntPtr section, uint offset);
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
-        [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr window);
-        [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr window, IntPtr dc);
         [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr dc);
         [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr dc);
         [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
@@ -450,6 +468,9 @@ namespace PawShift
     internal sealed class Artwork : IDisposable
     {
         private readonly Dictionary<string, Bitmap> images = new Dictionary<string, Bitmap>();
+        private readonly Dictionary<string, Bitmap> desktopImages = new Dictionary<string, Bitmap>();
+        private readonly Queue<string> desktopImageOrder = new Queue<string>();
+        private Size desktopImageSize;
         private readonly Dictionary<string, DoodleCoat> coats = new Dictionary<string, DoodleCoat>();
         private readonly string portraitDirectory;
         public string LoadError;
@@ -584,13 +605,54 @@ namespace PawShift
             CustomPet record = new CustomPet { id = species + "-" + Guid.NewGuid().ToString("D"), name = name.Trim(), species = species };
             WriteCompanion(record, file); return record.id;
         }
-        public void Draw(Graphics g, string id, string pose, RectangleF bounds, bool mirror, float gazeX, float gazeY, string accessory)
+        private void ClearDesktopImages()
+        {
+            foreach (Bitmap image in desktopImages.Values) image.Dispose();
+            desktopImages.Clear(); desktopImageOrder.Clear();
+        }
+        private Bitmap DesktopImage(string poseKey, float scale, bool mirror)
+        {
+            Size size = new Size((int)Math.Round(240 * scale), (int)Math.Round(250 * scale));
+            if (size != desktopImageSize) { ClearDesktopImages(); desktopImageSize = size; }
+            Bitmap image;
+            string key = mirror ? poseKey + "-mirror" : poseKey;
+            if (desktopImages.TryGetValue(key, out image)) return image;
+
+            image = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+            try
+            {
+                using (Graphics g = Graphics.FromImage(image))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(images[poseKey], new Rectangle(Point.Empty, size));
+                }
+                if (mirror) image.RotateFlip(RotateFlipType.RotateNoneFlipX);
+            }
+            catch { image.Dispose(); throw; }
+            // Keep recent poses for the two actors in a handoff, even on a small portable system.
+            if (desktopImages.Count == 12)
+            {
+                string oldest = desktopImageOrder.Dequeue();
+                desktopImages[oldest].Dispose(); desktopImages.Remove(oldest);
+            }
+            desktopImageOrder.Enqueue(key); desktopImages.Add(key, image);
+            return image;
+        }
+        public void Draw(Graphics g, string id, string pose, RectangleF bounds, bool mirror, float gazeX, float gazeY, string accessory, float desktopScale = 0)
         {
             GraphicsState state = g.Save();
-            g.TranslateTransform(mirror ? bounds.Right : bounds.Left, bounds.Top);
-            g.ScaleTransform((mirror ? -1 : 1) * bounds.Width / 240f, bounds.Height / 250f);
             DoodleCoat coat;
             bool generated = coats.TryGetValue(id, out coat);
+            if (!generated && desktopScale > 0)
+            {
+                Bitmap sprite = DesktopImage(id + "-" + pose, desktopScale, mirror);
+                GraphicsState device = g.Save();
+                g.ResetTransform();
+                g.DrawImageUnscaled(sprite, (int)Math.Round(bounds.X * desktopScale), (int)Math.Round(bounds.Y * desktopScale));
+                g.Restore(device);
+            }
+            g.TranslateTransform(mirror ? bounds.Right : bounds.Left, bounds.Top);
+            g.ScaleTransform((mirror ? -1 : 1) * bounds.Width / 240f, bounds.Height / 250f);
             bool happy = pose == "happy" || pose == "injuredHappy";
             bool blink = generated && Pets.Now % 5.1 > 4.97;
             if (generated)
@@ -598,7 +660,7 @@ namespace PawShift
                 DrawBody(g, coat, Pets.Cat(id), pose);
                 DrawFace(g, coat, Pets.Cat(id), happy || blink, pose.StartsWith("injured", StringComparison.Ordinal));
             }
-            else g.DrawImage(images[id + "-" + pose], new RectangleF(0, 0, 240, 250));
+            else if (desktopScale == 0) g.DrawImage(images[id + "-" + pose], new RectangleF(0, 0, 240, 250));
             if (!happy && !blink)
             {
                 float dx = Pets.Clamp(gazeX, -1, 1) * 4.5f * (mirror ? -1 : 1), dy = Pets.Clamp(gazeY, -1, 1) * 3.5f;
@@ -878,6 +940,7 @@ namespace PawShift
         }
         public void Dispose()
         {
+            ClearDesktopImages();
             foreach (Bitmap image in images.Values) image.Dispose();
             foreach (DoodleCoat coat in coats.Values) coat.Dispose();
             images.Clear(); coats.Clear();
@@ -902,40 +965,60 @@ namespace PawShift
         private readonly bool[] pressed = new bool[256];
         private readonly string root;
         private string stopToken, showToken;
-        private int ticks;
+        private double nextHouseRefresh, nextSignalCheck, scaleSaveAt = Double.PositiveInfinity;
+        private Task<string[]> signalRead;
         private double heldSince = -1, lastRepeat;
         public CompanionContext(string folder)
         {
             root = folder; Art = new Artwork(root); Store = new PetStore(root);
             stopToken = ReadSignal("stop-windows.signal"); showToken = ReadSignal("show-windows.signal");
+            if (Store.Error != null || Art.LoadError != null) Notice = Store.Error ?? Art.LoadError;
             Pet = new PetWindow(this); MainForm = Pet; House = new HouseWindow(this);
             tray.Text = "PawShift - Desktop companions"; tray.Icon = SystemIcons.Application;
             tray.ContextMenuStrip = Menu(false); tray.DoubleClick += delegate { ShowHouse(); }; tray.Visible = true;
-            timer.Interval = 16; timer.Tick += Tick;
+            timer.Interval = 15; timer.Tick += Tick;
             Pet.Show(); Pet.Render(); House.Show(); timer.Start();
-            if (Store.Error != null || Art.LoadError != null) Notice = Store.Error ?? Art.LoadError;
         }
         private string ReadSignal(string name) { try { string path = Path.Combine(root, "Data", name); return File.Exists(path) ? File.ReadAllText(path) : null; } catch { return null; } }
         private void Tick(object sender, EventArgs e)
         {
+            double elapsed = Now;
             bool hadTransition = Store.Data.transition != null;
             bool changed = Store.Update(Pets.Now);
             if (hadTransition && Store.Data.transition == null) Notice = Pets.Name(Store.Data.currentID) + " is here. Tap an eye for a little smile.";
-            PollKeys();
-            if (!Hidden) Pet.Render();
-            ticks++;
-            if (changed || ticks % 60 == 0) House.RefreshState();
-            if (ticks % 30 == 0)
+            if (!Hidden)
             {
-                string stop = ReadSignal("stop-windows.signal");
-                if (stop != null && stop != stopToken) { Quit(); return; }
-                string show = ReadSignal("show-windows.signal");
-                if (show != null && show != showToken) { showToken = show; ShowHouse(); }
+                if (Store.Data.keyboardEnabled) PollKeys();
+                Pet.Render();
             }
+            if (elapsed >= scaleSaveAt)
+            {
+                scaleSaveAt = Double.PositiveInfinity;
+                Store.Save();
+            }
+            if (House.Visible && House.WindowState != FormWindowState.Minimized && (changed || elapsed >= nextHouseRefresh))
+            {
+                nextHouseRefresh = elapsed + 1;
+                House.RefreshState();
+            }
+            CheckLauncherSignals(elapsed);
+        }
+        private void CheckLauncherSignals(double elapsed)
+        {
+            if (signalRead != null && signalRead.IsCompleted)
+            {
+                string[] tokens = signalRead.Result;
+                signalRead = null;
+                if (tokens[0] != null && tokens[0] != stopToken) { Quit(); return; }
+                if (tokens[1] != null && tokens[1] != showToken) { showToken = tokens[1]; ShowHouse(); }
+            }
+            if (elapsed < nextSignalCheck || signalRead != null) return;
+            nextSignalCheck = elapsed + 0.5;
+            // A slow portable drive must not hold the UI thread between animation frames.
+            signalRead = Task.Run(() => new[] { ReadSignal("stop-windows.signal"), ReadSignal("show-windows.signal") });
         }
         private void PollKeys()
         {
-            if (!Store.Data.keyboardEnabled) { Array.Clear(pressed, 0, pressed.Length); heldSince = -1; return; }
             bool down = false, newDown = false;
             for (int key = 8; key < 255; key++)
             {
@@ -966,10 +1049,28 @@ namespace PawShift
                 Notice = Store.Remaining(id, Pets.Now) > 0 ? Pets.Name(id) + " feels better. Five minutes less to heal." : Pets.Name(id) + " is all healed!";
             House.RefreshState();
         }
-        public void ShowHouse() { House.Show(); House.WindowState = FormWindowState.Normal; House.Activate(); }
-        public void ToggleHidden() { Hidden = !Hidden; if (Hidden) Pet.Hide(); else { Pet.Show(); Pet.Render(); } House.RefreshState(); }
-        public void SetKeyboard(bool enabled) { Store.Data.keyboardEnabled = enabled; Store.Save(); }
-        public void SetScale(double scale) { Store.Data.scale = Math.Max(0.65, Math.Min(1.4, scale)); Pet.ApplyScale(); Store.Save(); }
+        public void ShowHouse()
+        {
+            House.RefreshState(); House.Show();
+            if (House.WindowState == FormWindowState.Minimized) House.WindowState = FormWindowState.Normal;
+            House.Activate();
+        }
+        public void ToggleHidden()
+        {
+            Hidden = !Hidden;
+            timer.Interval = Hidden ? 100 : 15;
+            if (Hidden) { Pet.Hide(); ResetKeys(); }
+            else { Pet.Show(); Pet.Render(); }
+            House.RefreshState();
+        }
+        private void ResetKeys() { Array.Clear(pressed, 0, pressed.Length); heldSince = -1; }
+        public void SetKeyboard(bool enabled) { Store.Data.keyboardEnabled = enabled; ResetKeys(); Store.Save(); }
+        public void SetScale(double scale)
+        {
+            Store.Data.scale = Math.Max(0.65, Math.Min(1.4, scale));
+            Pet.ApplyScale();
+            scaleSaveAt = Now + 0.35;
+        }
         public ContextMenuStrip Menu(bool pets)
         {
             ContextMenuStrip menu = new ContextMenuStrip();
@@ -995,7 +1096,7 @@ namespace PawShift
         {
             if (Quitting) return;
             Pet.CommitPendingPat(); Quitting = true; timer.Stop();
-            Pet.SavePosition(); Store.Save(); tray.Visible = false; tray.Dispose();
+            Pet.SavePosition(); tray.Visible = false; tray.Dispose();
             House.Close(); Pet.Close(); timer.Dispose(); Art.Dispose(); ExitThread();
         }
     }
@@ -1016,6 +1117,9 @@ namespace PawShift
         private readonly System.Windows.Forms.Timer patTimer = new System.Windows.Forms.Timer();
         private Point dragStart, windowStart;
         private readonly ContextMenuStrip petMenu;
+        private FrameSurface surface;
+        private string lastID, lastPose, lastAccessory;
+        private float lastGazeX, lastGazeY, lastScale;
         public PetWindow(CompanionContext context)
         {
             app = context; FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true;
@@ -1041,7 +1145,7 @@ namespace PawShift
         {
             int center = Left + Width / 2, bottom = Bottom;
             Size = new Size((int)(640 * app.Store.Data.scale), (int)(340 * app.Store.Data.scale));
-            Location = new Point(center - Width / 2, bottom - Height); Constrain(); SavePosition(); Render();
+            Location = new Point(center - Width / 2, bottom - Height); Constrain(); RememberPosition(); Render();
         }
         public void MoveToCorner(bool save)
         {
@@ -1054,7 +1158,8 @@ namespace PawShift
             Rectangle area = Screen.FromRectangle(Bounds).WorkingArea;
             Location = new Point(Math.Max(area.Left, Math.Min(Left, area.Right - Width)), Math.Max(area.Top, Math.Min(Top, area.Bottom - Height)));
         }
-        public void SavePosition() { app.Store.Data.windowX = Left; app.Store.Data.windowY = Top; app.Store.Data.hasPosition = true; app.Store.Save(); }
+        private void RememberPosition() { app.Store.Data.windowX = Left; app.Store.Data.windowY = Top; app.Store.Data.hasPosition = true; }
+        public void SavePosition() { RememberPosition(); app.Store.Save(); }
         private List<Actor> Actors(double now)
         {
             SavedTransition tr = app.Store.Data.transition;
@@ -1083,51 +1188,77 @@ namespace PawShift
             }
             return new List<Actor> { outgoing, incoming };
         }
+        private string Pose(bool injured, bool happy, double tapping, bool greet, bool swat)
+        {
+            if (happy) return injured ? "injuredHappy" : "happy";
+            if (swat) return injured ? "injuredSwat" : "swat";
+            if (greet) return injured ? "injuredGreet" : "greet";
+            if (tapping >= 0 && tapping < 0.65)
+            {
+                bool right = (app.TapSide + (int)(tapping * 12)) % 2 != 0;
+                if (injured) return right ? "injuredTap1" : "injuredTap0";
+                return right ? "tap1" : "tap0";
+            }
+            return injured ? "injured" : "idle";
+        }
+        protected override void OnVisibleChanged(EventArgs e) { lastID = null; base.OnVisibleChanged(e); }
+        protected override void OnHandleCreated(EventArgs e) { lastID = null; base.OnHandleCreated(e); }
         public void Render()
         {
             if (!IsHandleCreated || !Visible || Width <= 0 || Height <= 0) return;
-            using (Bitmap bitmap = new Bitmap(Width, Height, PixelFormat.Format32bppArgb))
+            if (surface == null || surface.Size != Size)
             {
-                using (Graphics g = Graphics.FromImage(bitmap))
+                if (surface != null) surface.Dispose();
+                surface = null;
+                surface = new FrameSurface(Size);
+                lastID = null;
+            }
+            float scale = (float)app.Store.Data.scale;
+            Native.POINT cursor; Native.GetCursorPos(out cursor);
+            float mx = (cursor.x - Left) / scale, my = (cursor.y - Top) / scale;
+            double now = Pets.Now, elapsed = app.Now;
+            bool happy = elapsed < app.HappyUntil;
+            double tapping = elapsed - app.LastTap;
+            SavedTransition tr = app.Store.Data.transition;
+            if (tr == null)
+            {
+                string id = app.Store.Data.currentID, accessory = app.Store.Accessory(id);
+                bool injured = app.Store.Remaining(id, now) > 0;
+                string pose = Pose(injured, happy, tapping, false, false);
+                float gazeX = happy ? 0 : Pets.Clamp((mx - 320) / 180, -1, 1);
+                float gazeY = happy ? 0 : Pets.Clamp((my - 165) / 180, -1, 1);
+                // Photo pets have a continuously animated tail, even with a stationary cursor.
+                if (id == lastID && !Pets.Custom.ContainsKey(id) && pose == lastPose && accessory == lastAccessory
+                    && scale == lastScale && gazeX == lastGazeX && gazeY == lastGazeY) return;
+                Graphics g = surface.Begin(scale);
+                app.Art.Draw(g, id, pose, new RectangleF(200, 60, 240, 250), false, gazeX, gazeY, accessory, scale);
+                if (happy) Bubble(g, "Purr... that feels nice.", 20, 12);
+                Bubble(g, Pets.Name(id) + (injured ? "  /  healing" : "  /  with you"), 309, 10);
+                if (surface.Present(Handle, Location))
                 {
-                    g.Clear(Color.Transparent); g.SmoothingMode = SmoothingMode.AntiAlias; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                    float scale = (float)app.Store.Data.scale; g.ScaleTransform(scale, scale);
-                    Native.POINT cursor; Native.GetCursorPos(out cursor);
-                    float mx = (cursor.x - Left) / scale, my = (cursor.y - Top) / scale;
-                    double now = Pets.Now;
-                    foreach (Actor actor in Actors(now))
-                    {
-                        bool injured = app.Store.Remaining(actor.ID, now) > 0;
-                        bool happy = app.Now < app.HappyUntil;
-                        double tapping = app.Now - app.LastTap;
-                        string pose = injured ? "injured" : "idle";
-                        if (tapping >= 0 && tapping < 0.65) pose = (injured ? "injuredTap" : "tap") + ((app.TapSide + (int)(tapping * 12)) % 2).ToString();
-                        if (actor.Greet) pose = injured ? "injuredGreet" : "greet";
-                        if (actor.Swat) pose = injured ? "injuredSwat" : "swat";
-                        if (happy) pose = injured ? "injuredHappy" : "happy";
-                        app.Art.Draw(g, actor.ID, pose, actor.Bounds, actor.Mirror,
-                            (mx - actor.X - 120) / 180, (my - 165) / 180, app.Store.Accessory(actor.ID));
-                    }
-                    SavedTransition tr = app.Store.Data.transition;
-                    if (tr != null)
-                    {
-                        double t = now - tr.startedAt;
-                        string text;
-                        if (Pets.Cat(tr.from) == Pets.Cat(tr.to)) text = t < 1.5 ? "My turn to keep you company!" : t < 3.1 ? "Paw bump. You've got this!" : "See you next shift!";
-                        else text = t < 1.6 ? "Oh, it's you!" : t < 2.35 ? "Boop!" : t < 3.5 ? "Just getting a little bandage..." : Pets.Cat(tr.to) ? "Still here for you, bandage and all." : "A little rest back at the pet house.";
-                        Bubble(g, text, 16, 12);
-                        if (Pets.Cat(tr.from) == Pets.Cat(tr.to))
-                        { if (t > 1.8 && t < 3.1) Spark(g, 340, 215); }
-                        else if (t > 1.95 && t < 2.35) Spark(g, Pets.Cat(tr.from) ? 308 : 372, 204);
-                    }
-                    else
-                    {
-                        if (app.Now < app.HappyUntil) Bubble(g, "Purr... that feels nice.", 20, 12);
-                        Bubble(g, Pets.Name(app.Store.Data.currentID) + (app.Store.Remaining(app.Store.Data.currentID, now) > 0 ? "  /  healing" : "  /  with you"), 309, 10);
-                    }
+                    lastID = id; lastPose = pose; lastAccessory = accessory; lastScale = scale;
+                    lastGazeX = gazeX; lastGazeY = gazeY;
                 }
-                SetBitmap(bitmap);
+            }
+            else
+            {
+                lastID = null;
+                Graphics g = surface.Begin(scale);
+                foreach (Actor actor in Actors(now))
+                {
+                    string pose = Pose(app.Store.Remaining(actor.ID, now) > 0, happy, tapping, actor.Greet, actor.Swat);
+                    app.Art.Draw(g, actor.ID, pose, actor.Bounds, actor.Mirror,
+                        (mx - actor.X - 120) / 180, (my - 165) / 180, app.Store.Accessory(actor.ID), scale);
+                }
+                double t = now - tr.startedAt;
+                bool sameSpecies = Pets.Cat(tr.from) == Pets.Cat(tr.to);
+                string text;
+                if (sameSpecies) text = t < 1.5 ? "My turn to keep you company!" : t < 3.1 ? "Paw bump. You've got this!" : "See you next shift!";
+                else text = t < 1.6 ? "Oh, it's you!" : t < 2.35 ? "Boop!" : t < 3.5 ? "Just getting a little bandage..." : Pets.Cat(tr.to) ? "Still here for you, bandage and all." : "A little rest back at the pet house.";
+                Bubble(g, text, 16, 12);
+                if (sameSpecies && t > 1.8 && t < 3.1) Spark(g, 340, 215);
+                if (!sameSpecies && t > 1.95 && t < 2.35) Spark(g, Pets.Cat(tr.from) ? 308 : 372, 204);
+                surface.Present(Handle, Location);
             }
         }
         private static void Spark(Graphics g, float x, float y)
@@ -1150,23 +1281,59 @@ namespace PawShift
             p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
             p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90); p.CloseFigure(); return p;
         }
-        private void SetBitmap(Bitmap bitmap)
+        // GDI+ draws into the same premultiplied pixels that UpdateLayeredWindow reads.
+        private sealed class FrameSurface : IDisposable
         {
-            IntPtr screen = Native.GetDC(IntPtr.Zero), memory = IntPtr.Zero, handle = IntPtr.Zero, previous = IntPtr.Zero;
-            try
+            public readonly Size Size;
+            private IntPtr dc, handle, previous;
+            private Bitmap image;
+            private Graphics graphics;
+            public FrameSurface(Size size)
             {
-                memory = Native.CreateCompatibleDC(screen); handle = bitmap.GetHbitmap(Color.FromArgb(0)); previous = Native.SelectObject(memory, handle);
-                Native.POINT destination = new Native.POINT(Left, Top), source = new Native.POINT(0, 0);
-                Native.SIZE size = new Native.SIZE(bitmap.Width, bitmap.Height);
-                Native.BLENDFUNCTION blend = new Native.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
-                Native.UpdateLayeredWindow(Handle, screen, ref destination, ref size, memory, ref source, 0, ref blend, 2);
+                Size = size;
+                try
+                {
+                    dc = Native.CreateCompatibleDC(IntPtr.Zero);
+                    if (dc == IntPtr.Zero) throw new Win32Exception();
+                    Native.BitmapInfoHeader info = new Native.BitmapInfoHeader {
+                        headerSize = (uint)Marshal.SizeOf(typeof(Native.BitmapInfoHeader)),
+                        width = size.Width, height = -size.Height, planes = 1, bitCount = 32
+                    };
+                    IntPtr pixels;
+                    handle = Native.CreateDIBSection(dc, ref info, 0, out pixels, IntPtr.Zero, 0);
+                    if (handle == IntPtr.Zero) throw new Win32Exception();
+                    previous = Native.SelectObject(dc, handle);
+                    if (previous == IntPtr.Zero) throw new Win32Exception();
+                    image = new Bitmap(size.Width, size.Height, size.Width * 4, PixelFormat.Format32bppPArgb, pixels);
+                    graphics = Graphics.FromImage(image);
+                    graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                }
+                catch { Dispose(); throw; }
             }
-            finally
+            public Graphics Begin(float scale)
             {
-                if (previous != IntPtr.Zero) Native.SelectObject(memory, previous);
-                if (handle != IntPtr.Zero) Native.DeleteObject(handle);
-                if (memory != IntPtr.Zero) Native.DeleteDC(memory);
-                if (screen != IntPtr.Zero) Native.ReleaseDC(IntPtr.Zero, screen);
+                graphics.ResetTransform();
+                graphics.Clear(Color.Transparent);
+                graphics.ScaleTransform(scale, scale);
+                return graphics;
+            }
+            public bool Present(IntPtr window, Point location)
+            {
+                graphics.Flush(FlushIntention.Sync);
+                Native.POINT destination = new Native.POINT(location.X, location.Y), source = new Native.POINT(0, 0);
+                Native.SIZE size = new Native.SIZE(Size.Width, Size.Height);
+                Native.BLENDFUNCTION blend = new Native.BLENDFUNCTION { SourceConstantAlpha = 255, AlphaFormat = 1 };
+                return Native.UpdateLayeredWindow(window, IntPtr.Zero, ref destination, ref size, dc, ref source, 0, ref blend, 2);
+            }
+            public void Dispose()
+            {
+                if (graphics != null) { graphics.Dispose(); graphics = null; }
+                if (image != null) { image.Dispose(); image = null; }
+                if (previous != IntPtr.Zero) { Native.SelectObject(dc, previous); previous = IntPtr.Zero; }
+                if (handle != IntPtr.Zero) { Native.DeleteObject(handle); handle = IntPtr.Zero; }
+                if (dc != IntPtr.Zero) { Native.DeleteDC(dc); dc = IntPtr.Zero; }
             }
         }
         private void CancelPendingPat()
@@ -1244,7 +1411,11 @@ namespace PawShift
         }
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { patTimer.Stop(); patTimer.Dispose(); petMenu.Dispose(); }
+            if (disposing)
+            {
+                if (surface != null) { surface.Dispose(); surface = null; }
+                patTimer.Stop(); patTimer.Dispose(); petMenu.Dispose();
+            }
             base.Dispose(disposing);
         }
     }
@@ -1252,31 +1423,70 @@ namespace PawShift
     internal sealed class PetCard : Control
     {
         private readonly CompanionContext app; public readonly string ID;
+        private readonly Font caption = new Font("Segoe UI", 9);
+        private readonly Font title = new Font("Segoe UI", 11, FontStyle.Bold);
+        private bool onDuty;
+        private int healingSeconds;
+        private string accessory;
         public PetCard(CompanionContext context, string id)
         {
-            app = context; ID = id; DoubleBuffered = true; Cursor = Cursors.Hand; Dock = DockStyle.Fill; Margin = new Padding(6);
+            app = context; ID = id; DoubleBuffered = true; Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.ResizeRedraw, true);
             AccessibleName = Pets.Name(id) + ", " + Pets.Breed(id); AccessibleRole = AccessibleRole.PushButton;
             TabStop = true; SetStyle(ControlStyles.Selectable, true); Click += delegate { app.Select(ID); };
+            RefreshStatus();
+        }
+        public void RefreshStatus()
+        {
+            bool active = app.Store.Data.currentID == ID;
+            int seconds = (int)Math.Ceiling(app.Store.Remaining(ID, Pets.Now));
+            string item = app.Store.Accessory(ID);
+            if (active == onDuty && seconds == healingSeconds && item == accessory) return;
+            onDuty = active; healingSeconds = seconds; accessory = item;
+            Invalidate();
+        }
+        public int PreferredCardHeight(float dpiScale)
+        {
+            return caption.Height * 3 + title.Height + (int)Math.Ceiling(120 * dpiScale);
         }
         protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { app.Select(ID); e.Handled = true; } }
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            bool active = app.Store.Data.currentID == ID; double remaining = app.Store.Remaining(ID, Pets.Now);
-            RectangleF bounds = new RectangleF(1, 1, Width - 3, Height - 3);
-            using (GraphicsPath path = PetWindow.Rounded(bounds, 15)) using (Brush fill = new SolidBrush(active ? Color.White : Color.FromArgb(249, 246, 253)))
-            using (Pen outline = new Pen(active ? Color.FromArgb(136, 112, 156) : Color.FromArgb(222, 212, 231), active ? 2 : 1)) { g.FillPath(fill, path); g.DrawPath(outline, path); }
-            using (Font small = new Font("Comic Sans MS", 8)) using (Font name = new Font("Comic Sans MS", 11, FontStyle.Bold))
-            {
-                TextRenderer.DrawText(g, Pets.Cat(ID) ? "CAT" : "DOG", small, new Point(13, 11), Color.FromArgb(136, 112, 156));
-                if (active) TextRenderer.DrawText(g, "ON DUTY", small, new Rectangle(Width - 80, 11, 68, 16), Color.FromArgb(136, 112, 156), TextFormatFlags.Right);
-                float h = Math.Max(80, Height - 83); float w = h * 240 / 250;
-                app.Art.Draw(g, ID, remaining > 0 ? "injured" : "idle", new RectangleF((Width - w) / 2, 27, w, h), false, 0, 0, app.Store.Accessory(ID));
-                TextRenderer.DrawText(g, Pets.Name(ID), name, new Rectangle(4, Height - 57, Width - 8, 22), Color.FromArgb(71, 57, 79), TextFormatFlags.HorizontalCenter);
-                TextRenderer.DrawText(g, Pets.Breed(ID), small, new Rectangle(4, Height - 35, Width - 8, 17), Color.FromArgb(119, 104, 132), TextFormatFlags.HorizontalCenter);
-                TextRenderer.DrawText(g, remaining > 0 ? "Healing " + Pets.Countdown(remaining) : active ? "Here for you" : "Click to take a shift", small, new Rectangle(4, Height - 19, Width - 8, 16), Color.FromArgb(134, 117, 147), TextFormatFlags.HorizontalCenter);
-            }
-            if (Focused) ControlPaint.DrawFocusRectangle(g, new Rectangle(5, 5, Width - 10, Height - 10));
+            float scale = g.DpiX / 96f;
+            int pad = (int)Math.Ceiling(9 * scale);
+            if (Width <= pad * 2 || Height <= pad * 2) return;
+            RectangleF bounds = new RectangleF(scale, scale, Width - 3 * scale, Height - 3 * scale);
+            Color accent = Color.FromArgb(118, 90, 142);
+            using (GraphicsPath path = PetWindow.Rounded(bounds, 14 * scale))
+            using (Brush fill = new SolidBrush(onDuty ? Color.White : Color.FromArgb(249, 246, 253)))
+            using (Pen outline = new Pen(onDuty ? accent : Color.FromArgb(222, 212, 231), (onDuty ? 2 : 1) * scale))
+            { g.FillPath(fill, path); g.DrawPath(outline, path); }
+
+            TextFormatFlags line = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
+            TextFormatFlags centered = line | TextFormatFlags.HorizontalCenter;
+            int captionHeight = (int)Math.Ceiling(caption.GetHeight(g));
+            int nameHeight = (int)Math.Ceiling(title.GetHeight(g));
+            Rectangle header = new Rectangle(pad, pad, Width - 2 * pad, captionHeight);
+            TextRenderer.DrawText(g, Pets.Cat(ID) ? "CAT" : "DOG", caption, header, accent, line);
+            if (onDuty) TextRenderer.DrawText(g, "ON DUTY", caption, header, accent, line | TextFormatFlags.Right);
+            Rectangle nameBounds = new Rectangle(pad, Height - pad - 2 * captionHeight - nameHeight, header.Width, nameHeight);
+            float artHeight = Math.Min(Math.Max(0, nameBounds.Top - header.Bottom), header.Width * 250f / 240);
+            float artWidth = artHeight * 240 / 250;
+            if (artHeight > 0)
+                app.Art.Draw(g, ID, healingSeconds > 0 ? "injured" : "idle", new RectangleF((Width - artWidth) / 2, (header.Bottom + nameBounds.Top - artHeight) / 2, artWidth, artHeight), false, 0, 0, accessory);
+            TextRenderer.DrawText(g, Pets.Name(ID), title, nameBounds, ForeColor, centered);
+            Rectangle detail = new Rectangle(pad, nameBounds.Bottom, header.Width, captionHeight);
+            TextRenderer.DrawText(g, Pets.Breed(ID), caption, detail, Color.FromArgb(105, 89, 118), centered);
+            detail.Y += captionHeight;
+            string status = healingSeconds > 0 ? "Healing " + Pets.Countdown(healingSeconds) : onDuty ? "Here for you" : "Click to take a shift";
+            TextRenderer.DrawText(g, status, caption, detail, accent, centered);
+            if (Focused) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -pad / 2, -pad / 2));
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { caption.Dispose(); title.Dispose(); }
+            base.Dispose(disposing);
         }
     }
 
@@ -1292,35 +1502,56 @@ namespace PawShift
         private readonly Button createPet;
         private readonly TextBox petName = new TextBox { Width = 122, MaxLength = 32, AccessibleName = "New pet name" };
         private readonly ComboBox species = new ComboBox { Width = 78, AccessibleName = "New pet species", DropDownStyle = ComboBoxStyle.DropDownList };
-        private readonly TableLayoutPanel grid;
+        private readonly Panel grid;
+        private readonly float dpiScale;
+        private readonly Panel content;
         private readonly string[] accessories = { "none", "bow", "tie" };
         public HouseWindow(CompanionContext context)
         {
             app = context; Text = "PawShift / Pet house"; BackColor = Color.FromArgb(242, 237, 250);
-            Font = new Font("Comic Sans MS", 9); ForeColor = Color.FromArgb(71, 57, 79);
-            ClientSize = new Size(650, 790); MinimumSize = new Size(640, 780); StartPosition = FormStartPosition.CenterScreen;
-            AutoScaleMode = AutoScaleMode.Dpi;
-            Panel content = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(24) }; Controls.Add(content);
-            TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, RowCount = 8, Padding = new Padding(0) }; content.Controls.Add(layout);
-            Label eyebrow = Label("PAWSHIFT / DESKTOP COMPANIONS", 10, FontStyle.Bold); eyebrow.ForeColor = Color.FromArgb(136, 112, 156); layout.Controls.Add(eyebrow);
-            layout.Controls.Add(Label("Who is keeping you company?", 22, FontStyle.Bold));
+            AutoScaleMode = AutoScaleMode.None;
+            using (Graphics screen = Graphics.FromHwnd(IntPtr.Zero)) dpiScale = screen.DpiX / 96f;
+            Font = new Font("Segoe UI", 9); ForeColor = Color.FromArgb(71, 57, 79);
+            StartPosition = FormStartPosition.Manual;
+            Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+            MinimumSize = new Size(Math.Min(area.Width, Px(360)), Math.Min(area.Height, Px(300)));
+            Size = new Size(Math.Min(area.Width, Px(790)), Math.Min(area.Height, Px(860)));
+            Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
+            content = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(Px(16)) }; Controls.Add(content);
+            TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1 };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            // Allow a column change to finish reflowing the table before updating the scrollbar.
+            bool scrollUpdatePending = false;
+            layout.SizeChanged += delegate {
+                if (!IsHandleCreated || scrollUpdatePending) return;
+                scrollUpdatePending = true;
+                BeginInvoke((MethodInvoker)delegate {
+                    scrollUpdatePending = false;
+                    content.AutoScrollMinSize = new Size(0, layout.Height + content.Padding.Vertical);
+                    content.PerformLayout();
+                });
+            };
+            content.Controls.Add(layout);
+            layout.SuspendLayout();
+            layout.Controls.Add(Label("Who is keeping you company?", 18, FontStyle.Bold));
             active.AutoSize = true; active.Margin = new Padding(0, 5, 0, 12); layout.Controls.Add(active);
             layout.Controls.Add(Label("Create a companion from a photo", 11, FontStyle.Bold));
             layout.Controls.Add(Label("Choose a centered, front-facing JPEG or PNG. PawShift sketches a new pet locally.", 8, FontStyle.Regular));
-            FlowLayoutPanel creator = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
+            FlowLayoutPanel creator = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+            petName.Width = Px(122); species.Width = Px(80);
             creator.Controls.Add(Label("Name", 9, FontStyle.Regular)); creator.Controls.Add(petName);
             creator.Controls.Add(Label("Species", 9, FontStyle.Regular));
             species.Items.AddRange(new object[] {"Cat", "Dog"}); species.SelectedIndex=0; creator.Controls.Add(species);
             createPet = Button("Create from photo...", delegate { CreatePet(); }); creator.Controls.Add(createPet);
             layout.Controls.Add(creator);
-            grid = new TableLayoutPanel { Width = 590, Dock = DockStyle.Top, ColumnCount = 3, RowCount = 0, Margin = new Padding(0, 0, 0, 8) };
-            for (int n = 0; n < 3; n++) grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
+            grid = new Panel { Dock = DockStyle.Top, Margin = new Padding(0, Px(4), 0, Px(8)) };
+            grid.SizeChanged += delegate { ArrangeCards(); };
             foreach (string id in Pets.IDs) AddCard(id);
             layout.Controls.Add(grid);
             affinity.AutoSize = true; affinity.Margin = new Padding(0, 5, 0, 0); layout.Controls.Add(affinity);
             FlowLayoutPanel wardrobe = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 4, 0, 3) };
             wardrobe.Controls.Add(Label("Accessory", 9, FontStyle.Regular));
-            accessory.DropDownStyle = ComboBoxStyle.DropDownList; accessory.Width = 84; accessory.AccessibleName = "Accessory";
+            accessory.DropDownStyle = ComboBoxStyle.DropDownList; accessory.Width = Px(104); accessory.AccessibleName = "Accessory";
             accessory.Items.AddRange(new object[] { "None", "Bow", "Necktie" });
             accessory.SelectionChangeCommitted += delegate
             {
@@ -1330,7 +1561,7 @@ namespace PawShift
             };
             wardrobe.Controls.Add(accessory);
             layout.Controls.Add(wardrobe);
-            notice.AutoSize = true; notice.MaximumSize = new Size(590, 0); notice.Margin = new Padding(0, 4, 0, 7); layout.Controls.Add(notice);
+            notice.AutoSize = true; notice.Margin = new Padding(0, 4, 0, 7); layout.Controls.Add(notice);
             Label rules = Label("Same species: a paw bump. First dog swat: a 3-hour wound.\nEach later swat or gentle click while injured removes 5 minutes.\nInjured cats can still join you; reaching zero heals them immediately.", 9, FontStyle.Regular); rules.ForeColor = Color.FromArgb(119, 104, 132); layout.Controls.Add(rules);
             FlowLayoutPanel options = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 8, 0, 0) };
             CheckBox keyboard = new CheckBox { Text = "Type together", AutoSize = true, Checked = app.Store.Data.keyboardEnabled, Margin = new Padding(0, 8, 16, 0) };
@@ -1339,25 +1570,46 @@ namespace PawShift
             hide.Text = "Hide pet"; hide.AutoSize = true; hide.Click += delegate { app.ToggleHidden(); }; options.Controls.Add(hide);
             options.Controls.Add(Button("Quit", delegate { app.Quit(); })); layout.Controls.Add(options);
             FlowLayoutPanel sizing = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 5, 0, 0) };
-            sizing.Controls.Add(Label("Pet size", 9, FontStyle.Regular)); size.Minimum = 65; size.Maximum = 140; size.TickFrequency = 15; size.Width = 230; size.Height = 38; size.Value = (int)(app.Store.Data.scale * 100);
+            sizing.Controls.Add(Label("Pet size", 9, FontStyle.Regular)); size.Minimum = 65; size.Maximum = 140; size.TickFrequency = 15; size.Width = Px(190); size.Height = Px(38); size.Value = (int)(app.Store.Data.scale * 100);
             size.ValueChanged += delegate { app.SetScale(size.Value / 100.0); }; sizing.Controls.Add(size); layout.Controls.Add(sizing);
-            error.AutoSize = true; error.MaximumSize = new Size(590, 0); error.ForeColor = Color.FromArgb(155, 68, 48); layout.Controls.Add(error);
+            error.AutoSize = true; error.ForeColor = Color.FromArgb(155, 68, 48); layout.Controls.Add(error);
             layout.Controls.Add(Label("Drag the pet to move it. Tap an eye for a smile. Right-click for options.\nClosing this house keeps your pet running. Quit before unplugging the drive.\nOnly key states are observed; typed text is never read or saved.", 8, FontStyle.Regular));
             FormClosing += delegate(object sender, FormClosingEventArgs e) { if (!app.Quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
+            foreach (Control section in layout.Controls)
+                if (section is Label) section.Dock = DockStyle.Fill;
+            layout.ResumeLayout(true);
             RefreshState();
         }
-        private static Label Label(string text, float fontSize, FontStyle style) { return new Label { Text = text, AutoSize = true, Font = new Font("Comic Sans MS", fontSize, style), Margin = new Padding(0, 3, 0, 5) }; }
-        private static Button Button(string text, EventHandler action) { Button b = new Button { Text = text, AutoSize = true, FlatStyle = FlatStyle.System }; b.Click += action; return b; }
+        private int Px(int logical) { return (int)Math.Round(logical * dpiScale); }
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            content.AutoScrollPosition = Point.Empty;
+        }
+        private static Label Label(string text, float fontSize, FontStyle style) { return new Label { Text = text, AutoSize = true, UseMnemonic = false, Font = new Font("Segoe UI", fontSize, style), Margin = new Padding(0, 3, 0, 5) }; }
+        private static Button Button(string text, EventHandler action) { Button b = new Button { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlatStyle = FlatStyle.System }; b.Click += action; return b; }
         private void AddCard(string id)
         {
-            int row=cards.Count/3, column=cards.Count%3;
-            if (column==0)
+            PetCard card = new PetCard(app, id);
+            cards.Add(card); grid.Controls.Add(card);
+            ArrangeCards();
+        }
+        private void ArrangeCards()
+        {
+            if (cards.Count == 0 || grid.ClientSize.Width <= 0) return;
+            int width = grid.ClientSize.Width, gap = Px(8);
+            int columns = Math.Max(1, Math.Min(3, (width + gap) / (Px(170) + gap)));
+            int cardHeight = cards[0].PreferredCardHeight(dpiScale);
+            int available = width - (columns - 1) * gap;
+            for (int index = 0; index < cards.Count; index++)
             {
-                grid.RowCount=row+1;
-                grid.RowStyles.Add(new RowStyle(SizeType.Absolute,207));
-                grid.Height=207*(row+1);
+                int column = index % columns;
+                int x = column * available / columns;
+                cards[index].SetBounds(column * gap + x, index / columns * (cardHeight + gap),
+                    (column + 1) * available / columns - x, cardHeight);
             }
-            PetCard card=new PetCard(app,id); cards.Add(card); grid.Controls.Add(card,column,row);
+            int rows = (cards.Count + columns - 1) / columns;
+            grid.Height = rows * cardHeight + (rows - 1) * gap;
         }
         private void CreatePet()
         {
@@ -1401,7 +1653,7 @@ namespace PawShift
             int selection = Array.IndexOf(accessories, app.Store.Accessory(id));
             if (accessory.SelectedIndex != selection) accessory.SelectedIndex = selection;
             createPet.Enabled = ready;
-            foreach (PetCard card in cards) { card.Enabled = app.Store.Data.transition == null; card.Invalidate(); }
+            foreach (PetCard card in cards) { card.Enabled = ready; card.RefreshStatus(); }
         }
     }
 
