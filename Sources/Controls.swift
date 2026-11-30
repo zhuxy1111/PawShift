@@ -11,6 +11,7 @@ private let paper = Color(red: 0.949, green: 0.929, blue: 0.980)
 
 struct CompanionControls: View {
     @ObservedObject var controller: PetController
+    @State private var stylePet: PetID?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -43,6 +44,8 @@ struct CompanionControls: View {
                     }
                     Spacer(minLength: 0)
                 }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(moss.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+
+                styleControls(for: stylePet ?? controller.activePet)
 
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
@@ -77,6 +80,44 @@ struct CompanionControls: View {
         }
         .background(paper).foregroundStyle(ink).frame(minWidth: 640, minHeight: 720)
         .environment(\.colorScheme, .light)
+        .alert("Pet appearance", isPresented: Binding(
+            get: { controller.appearanceError != nil },
+            set: { if !$0 { controller.appearanceError = nil } }
+        )) {
+            Button("OK") { controller.appearanceError = nil }
+        } message: { Text(controller.appearanceError ?? "") }
+    }
+
+    private func styleControls(for pet: PetID) -> some View {
+        let affinity = controller.store.affinity(for: pet)
+        let maximum = PetStore.maximumAffinity
+        let hasPhoto = controller.portraits.image(for: pet) != nil
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Pet appearance").font(pawFont(size: 16, weight: .semibold))
+                Spacer()
+                Picker("Pet", selection: Binding(get: { pet }, set: { stylePet = $0 })) {
+                    ForEach(PetID.allCases, id: \.self) { Text($0.name).tag($0) }
+                }.fixedSize()
+            }
+            ProgressView(value: Double(affinity), total: Double(maximum)) {
+                Text("Affinity · \(affinity) / \(maximum)").font(pawFont(size: 12))
+            }.tint(moss)
+            Text(affinity == maximum ? "Bow and necktie unlocked for \(pet.name)." : "Pat \(pet.name)’s eyes or body for +5 affinity. At 100, a bow and necktie unlock.")
+                .font(pawFont(size: 11)).foregroundStyle(ink.opacity(0.7))
+            Picker("Accessory", selection: Binding(get: { controller.store.accessory(for: pet) },
+                                                  set: { controller.equip($0, for: pet) })) {
+                Text("None").tag(PetAccessory.none)
+                Text("Bow").tag(PetAccessory.bow)
+                Text("Necktie").tag(PetAccessory.tie)
+            }.pickerStyle(.segmented).disabled(affinity < maximum)
+            HStack {
+                Text(hasPhoto ? "Face: your photo" : "Face: original doodle").font(pawFont(size: 12))
+                Spacer()
+                Button(hasPhoto ? "Change photo…" : "Choose face photo…") { controller.choosePhoto(for: pet) }
+                if hasPhoto { Button("Remove photo") { controller.removePhoto(for: pet) } }
+            }
+        }.padding(16).background(.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 14))
     }
 
     private func petCard(_ pet: PetID) -> some View {
@@ -90,7 +131,8 @@ struct CompanionControls: View {
                     if active { Text("ON DUTY").font(pawFont(size: 9, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 3).background(moss.opacity(0.13), in: Capsule()) }
                     else { Image(systemName: "arrow.up.right").font(pawFont(size: 10)) }
                 }.foregroundStyle(moss).padding(.horizontal, 12).padding(.top, 12)
-                PetPreview(appearance: PetAppearance(rawValue: pet.rawValue)!, injured: recovery > 0)
+                PetPreview(appearance: PetAppearance(rawValue: pet.rawValue)!, injured: recovery > 0,
+                           portrait: controller.portraits.image(for: pet), accessory: controller.store.accessory(for: pet))
                     .frame(height: 115).padding(.top, 1).accessibilityHidden(true)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(pet.name).font(pawFont(size: 15, weight: .semibold))
@@ -112,18 +154,27 @@ struct CompanionControls: View {
 struct PetPreview: NSViewRepresentable {
     var appearance: PetAppearance
     var injured: Bool
+    var portrait: NSImage?
+    var accessory: PetAccessory
     func makeNSView(context: Context) -> PreviewView { PreviewView() }
     func updateNSView(_ nsView: PreviewView, context: Context) {
-        nsView.petAppearance = appearance; nsView.injured = injured; nsView.needsDisplay = true
+        nsView.petAppearance = appearance
+        nsView.injured = injured
+        nsView.portrait = portrait
+        nsView.accessory = accessory
+        nsView.needsDisplay = true
     }
 }
 final class PreviewView: NSView {
     var petAppearance: PetAppearance = .whiteCat
     var injured = false
+    var portrait: NSImage?
+    var accessory: PetAccessory = .none
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
         var pose = PetPose(); pose.typing = -1; pose.injured = injured
         let w = bounds.height * 240 / 250
-        PetRenderer.draw(petAppearance, in: CGRect(x: (bounds.width - w) / 2, y: 0, width: w, height: bounds.height), pose: pose)
+        PetRenderer.draw(petAppearance, in: CGRect(x: (bounds.width - w) / 2, y: 0, width: w, height: bounds.height),
+                         pose: pose, portrait: portrait, accessory: accessory)
     }
 }

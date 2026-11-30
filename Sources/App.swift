@@ -1,8 +1,10 @@
 import Cocoa
 import SwiftUI
 import ApplicationServices
+import UniformTypeIdentifiers
 
 final class PetController: ObservableObject {
+    let portraits = PetPortraitLibrary(directory: PetPortraitLibrary.defaultDirectory())
     let store: PetStore = {
         let folder = Bundle.main.bundleURL.deletingLastPathComponent()
         let portable = FileManager.default.fileExists(atPath: folder.appendingPathComponent(".pawshift-portable").path)
@@ -10,6 +12,7 @@ final class PetController: ObservableObject {
     }()
     @Published var revision = 0
     @Published var notice = "Pick a little friend to share your workday."
+    @Published var appearanceError: String?
     @Published var keyboardTrusted = AXIsProcessTrusted()
     @Published var keyboardEnabled = UserDefaults.standard.object(forKey: "keyboardEnabled") as? Bool ?? true
     @Published var isHidden = false
@@ -115,13 +118,55 @@ final class PetController: ObservableObject {
     func showBubble(_ text: String, for duration: TimeInterval = 2.4) { bubble = text; bubbleUntil = now + duration }
     var currentBubble: String? { now < bubbleUntil ? bubble : nil }
 
-    func pat(_ id: PetID) {
+    func pat(_ id: PetID, canShortenRecovery: Bool = true) {
         let date = Date()
-        guard store.pat(id, now: date) else { return }
-        let remaining = store.remainingRecovery(for: id, now: date)
-        let feedback = remaining > 0 ? "Five minutes closer ♡" : "All better! ♡"
-        showBubble(feedback)
-        notice = store.persistenceError ?? (remaining > 0 ? "\(id.name) is healing. \(Self.countdown(remaining)) left." : "\(id.name) is all better!")
+        let previous = store.affinity(for: id)
+        let healed = store.pat(id, now: date, canShortenRecovery: canShortenRecovery)
+        let points = store.affinity(for: id)
+        if healed {
+            let remaining = store.remainingRecovery(for: id, now: date)
+            showBubble(remaining > 0 ? "Five minutes closer ♡" : "All better! ♡")
+            notice = remaining > 0 ? "\(id.name) is healing. \(Self.countdown(remaining)) left." : "\(id.name) is all better!"
+        } else {
+            showBubble("That feels nice ♡")
+            notice = "\(id.name)’s affinity: \(points)/\(PetStore.maximumAffinity)."
+        }
+        if previous < PetStore.maximumAffinity && points == PetStore.maximumAffinity {
+            notice = "\(id.name) unlocked a bow and necktie! Choose one in the clubhouse."
+        }
+        if let error = store.persistenceError { notice = error }
+        revision += 1
+    }
+
+    func choosePhoto(for pet: PetID) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a face photo for \(pet.name)"
+        panel.message = "Pick a photo with your pet’s face near the center."
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let source = panel.url else { return }
+        do {
+            try portraits.importPhoto(from: source, for: pet)
+            notice = "\(pet.name)’s face photo is ready."
+            revision += 1
+        } catch {
+            appearanceError = "Couldn’t set \(pet.name)’s photo. \(error.localizedDescription)"
+        }
+    }
+
+    func removePhoto(for pet: PetID) {
+        do {
+            try portraits.removePhoto(for: pet)
+            notice = "\(pet.name) is wearing the original doodle face."
+            revision += 1
+        } catch {
+            appearanceError = "Couldn’t remove \(pet.name)’s photo. \(error.localizedDescription)"
+        }
+    }
+
+    func equip(_ accessory: PetAccessory, for pet: PetID) {
+        store.setAccessory(accessory, for: pet)
+        if let error = store.persistenceError { appearanceError = error }
         revision += 1
     }
 

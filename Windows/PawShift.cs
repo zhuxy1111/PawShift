@@ -44,13 +44,20 @@ namespace PawShift
     {
         public string currentID { get; set; }
         public Dictionary<string, double> recoveryUntil { get; set; }
+        public Dictionary<string, int> affinity { get; set; }
+        public Dictionary<string, string> accessories { get; set; }
         public SavedTransition transition { get; set; }
         public bool keyboardEnabled { get; set; }
         public double scale { get; set; }
         public bool hasPosition { get; set; }
         public int windowX { get; set; }
         public int windowY { get; set; }
-        public SavedState() { currentID = "whiteCat"; recoveryUntil = new Dictionary<string, double>(); keyboardEnabled = true; scale = 1; }
+        public SavedState()
+        {
+            currentID = "whiteCat"; recoveryUntil = new Dictionary<string, double>();
+            affinity = new Dictionary<string, int>(); accessories = new Dictionary<string, string>();
+            keyboardEnabled = true; scale = 1;
+        }
     }
 
     internal sealed class PetStore
@@ -73,6 +80,8 @@ namespace PawShift
                         || Double.IsNaN(loaded.transition.startedAt) || Double.IsInfinity(loaded.transition.startedAt))) throw new InvalidDataException();
                     if (Double.IsNaN(loaded.scale) || Double.IsInfinity(loaded.scale)) loaded.scale = 1;
                     loaded.scale = Math.Max(0.65, Math.Min(1.4, loaded.scale));
+                    if (loaded.affinity == null) loaded.affinity = new Dictionary<string, int>();
+                    if (loaded.accessories == null) loaded.accessories = new Dictionary<string, string>();
                     Data = loaded;
                 }
                 catch { Error = "Saved Windows pet data could not be read. Starting with Mochi."; }
@@ -82,6 +91,23 @@ namespace PawShift
         public double Remaining(string id, double now)
         {
             double until; return Data.recoveryUntil.TryGetValue(id, out until) ? Math.Max(0, until - now) : 0;
+        }
+        public int Affinity(string id)
+        {
+            int points;
+            return Data.affinity.TryGetValue(id, out points) ? Math.Max(0, Math.Min(100, points)) : 0;
+        }
+        public string Accessory(string id)
+        {
+            string item;
+            if (Affinity(id) == 100 && Data.accessories.TryGetValue(id, out item) && (item == "bow" || item == "tie")) return item;
+            return "none";
+        }
+        public void SetAccessory(string id, string item)
+        {
+            if (!Pets.Valid(id) || (item != "none" && (Affinity(id) != 100 || (item != "bow" && item != "tie")))) return;
+            if (item == Accessory(id)) return;
+            Data.accessories[id] = item; Save();
         }
         public string Select(string id, double now)
         {
@@ -102,6 +128,13 @@ namespace PawShift
             bool changed = Advance(now);
             try
             {
+                if (!Pets.Valid(id)) return false;
+                int affinity = Affinity(id);
+                if (affinity < 100)
+                {
+                    Data.affinity[id] = Math.Min(100, affinity + 5);
+                    changed = true;
+                }
                 double deadline;
                 if (!Data.recoveryUntil.TryGetValue(id, out deadline) || deadline <= now || deadline > maximumDeadline) return false;
                 double reduced = deadline - 300;
@@ -177,22 +210,114 @@ namespace PawShift
     internal sealed class Artwork : IDisposable
     {
         private readonly Dictionary<string, Bitmap> images = new Dictionary<string, Bitmap>();
+        private readonly Dictionary<string, Bitmap> portraits = new Dictionary<string, Bitmap>();
+        private readonly string portraitDirectory;
         public Artwork(string root)
         {
+            portraitDirectory = Path.Combine(root, "Data", "Portraits");
             string[] poses = { "idle", "happy", "injured", "injuredHappy", "tap0", "tap1", "injuredTap0", "injuredTap1", "greet", "swat", "injuredGreet", "injuredSwat" };
             foreach (string id in Pets.IDs) foreach (string pose in poses)
             {
                 string path = Path.Combine(root, "Windows", "Assets", id + "-" + pose + ".png");
                 using (Image source = Image.FromFile(path)) images[id + "-" + pose] = new Bitmap(source);
             }
+            foreach (string id in Pets.IDs)
+            {
+                string file = PortraitPath(id);
+                if (!File.Exists(file)) continue;
+                try { portraits[id] = ReadPortrait(file); }
+                catch (Exception ex) { if (!IsPhotoError(ex)) throw; }
+            }
         }
-        public void Draw(Graphics g, string id, string pose, RectangleF bounds, bool mirror, float gazeX, float gazeY)
+        private string PortraitPath(string id)
+        {
+            if (!Pets.Valid(id)) throw new ArgumentException("Unknown companion.");
+            return Path.Combine(portraitDirectory, id + ".png");
+        }
+        internal static bool IsPhotoError(Exception ex)
+        {
+            return ex is ArgumentException || ex is IOException || ex is InvalidDataException ||
+                ex is UnauthorizedAccessException || ex is ExternalException || ex is OutOfMemoryException;
+        }
+        private static Bitmap ReadPortrait(string file)
+        {
+            using (FileStream stream = File.OpenRead(file))
+            {
+                if (stream.Length > 32L * 1024 * 1024) throw new InvalidDataException("Choose an image smaller than 32 MB.");
+                using (Image source = Image.FromStream(stream, true, false))
+                {
+                    if (source.RawFormat.Guid != ImageFormat.Jpeg.Guid && source.RawFormat.Guid != ImageFormat.Png.Guid)
+                        throw new InvalidDataException("Choose a JPEG or PNG image.");
+                    if ((long)source.Width * source.Height > 64000000)
+                        throw new InvalidDataException("Choose a photo of 64 megapixels or less.");
+                    if (Array.IndexOf(source.PropertyIdList, 0x0112) >= 0)
+                    {
+                        byte[] orientation = source.GetPropertyItem(0x0112).Value;
+                        if (orientation.Length >= 2)
+                        {
+                            RotateFlipType[] rotations = { RotateFlipType.RotateNoneFlipNone, RotateFlipType.RotateNoneFlipX,
+                                RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate180FlipX, RotateFlipType.Rotate90FlipX,
+                                RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate270FlipX, RotateFlipType.Rotate270FlipNone };
+                            int value = BitConverter.ToUInt16(orientation, 0);
+                            if (value > 1 && value <= 8) source.RotateFlip(rotations[value - 1]);
+                        }
+                    }
+                    Bitmap normalized = new Bitmap(600, 480, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        float scale = Math.Max(600f / source.Width, 480f / source.Height);
+                        float cropWidth = 600f / scale, cropHeight = 480f / scale;
+                        using (Graphics g = Graphics.FromImage(normalized))
+                        {
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.DrawImage(source, new RectangleF(0, 0, 600, 480),
+                                new RectangleF((source.Width - cropWidth) / 2, (source.Height - cropHeight) / 2, cropWidth, cropHeight), GraphicsUnit.Pixel);
+                        }
+                        return normalized;
+                    }
+                    catch { normalized.Dispose(); throw; }
+                }
+            }
+        }
+        public bool HasPortrait(string id) { return portraits.ContainsKey(id); }
+        public void ImportPhoto(string id, string file)
+        {
+            string path = PortraitPath(id);
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            Bitmap next = ReadPortrait(file);
+            try
+            {
+                Directory.CreateDirectory(portraitDirectory);
+                next.Save(temp, ImageFormat.Png);
+                if (!Native.MoveFileEx(temp, path, 0x1 | 0x8)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                Bitmap old;
+                if (portraits.TryGetValue(id, out old)) old.Dispose();
+                portraits[id] = next; next = null;
+            }
+            finally
+            {
+                if (next != null) next.Dispose();
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+        }
+        public void RemovePhoto(string id)
+        {
+            string path = PortraitPath(id);
+            if (File.Exists(path)) File.Delete(path);
+            Bitmap previous;
+            if (portraits.TryGetValue(id, out previous)) { portraits.Remove(id); previous.Dispose(); }
+        }
+        public void Draw(Graphics g, string id, string pose, RectangleF bounds, bool mirror, float gazeX, float gazeY, string accessory)
         {
             GraphicsState state = g.Save();
             g.TranslateTransform(mirror ? bounds.Right : bounds.Left, bounds.Top);
             g.ScaleTransform((mirror ? -1 : 1) * bounds.Width / 240f, bounds.Height / 250f);
             g.DrawImage(images[id + "-" + pose], new RectangleF(0, 0, 240, 250));
-            if (pose != "happy" && pose != "injuredHappy")
+            bool happy = pose == "happy" || pose == "injuredHappy";
+            Bitmap portrait;
+            if (portraits.TryGetValue(id, out portrait))
+                DrawFace(g, portrait, happy, pose.StartsWith("injured", StringComparison.Ordinal));
+            if (!happy)
             {
                 float dx = Pets.Clamp(gazeX, -1, 1) * 4.5f * (mirror ? -1 : 1), dy = Pets.Clamp(gazeY, -1, 1) * 3.5f;
                 using (Brush pupil = new SolidBrush(id == "blackCat" ? Color.FromArgb(23, 23, 32) : Color.FromArgb(51, 49, 59)))
@@ -203,9 +328,124 @@ namespace PawShift
                 g.FillEllipse(Brushes.White, 85 + dx, 101 + dy, 2, 2.5f);
                 g.FillEllipse(Brushes.White, 151 + dx, 101 + dy, 2, 2.5f);
             }
+            DrawAccessory(g, accessory);
             g.Restore(state);
         }
-        public void Dispose() { foreach (Bitmap image in images.Values) image.Dispose(); images.Clear(); }
+        private static void DrawFace(Graphics g, Image portrait, bool happy, bool injured)
+        {
+            using (GraphicsPath head = new GraphicsPath())
+            using (Pen outline = new Pen(Color.FromArgb(82, 67, 76), 1.5f))
+            {
+                head.AddBezier(52,94, 58,63, 82,42, 118,49);
+                head.AddBezier(118,49, 152,45, 185,66, 187,98);
+                head.AddLine(187,98, 191,116); head.AddLine(191,116, 187,121); head.AddLine(187,121, 192,124);
+                head.AddBezier(192,124, 193,135, 182,144, 168,148);
+                head.AddBezier(168,148, 152,161, 141,156, 119,160);
+                head.AddBezier(119,160, 97,163, 80,155, 67,143);
+                head.AddLine(67,143, 48,135); head.AddLine(48,135, 53,129); head.AddLine(53,129, 46,124);
+                head.AddBezier(46,124, 43,113, 48,105, 52,94);
+                head.CloseFigure();
+                GraphicsState clip = g.Save();
+                g.SetClip(head, CombineMode.Intersect);
+                g.DrawImage(portrait, new RectangleF(44, 46, 150, 120));
+                g.Restore(clip);
+                g.DrawPath(outline, head);
+                using (Brush eye = new SolidBrush(Color.FromArgb(247, 250, 244, 237)))
+                {
+                    foreach (int x in new int[] { 87, 153 })
+                    {
+                        if (happy)
+                        {
+                            g.FillEllipse(eye, x - 14, 94, 28, 23);
+                            outline.Width = 2.7f;
+                            g.DrawBezier(outline, x - 11,108, x - 6,97, x + 6,97, x + 11,108);
+                        }
+                        else
+                        {
+                            int offset = x == 87 ? 0 : 3;
+                            RectangleF shape = new RectangleF(x - 13 + offset / 2f, 91 + offset / 2f, 26 - offset, 29 - offset);
+                            g.FillEllipse(eye, shape); g.DrawEllipse(outline, shape.X, shape.Y, shape.Width, shape.Height);
+                        }
+                    }
+                }
+            }
+            if (injured)
+            {
+                using (Pen red = new Pen(Color.FromArgb(207,107,114), 2))
+                {
+                    foreach (Point mark in new Point[] { new Point(70,72), new Point(151,69) })
+                    {
+                        g.DrawLine(red, mark.X, mark.Y, mark.X + 4, mark.Y + 7);
+                        g.DrawLine(red, mark.X + 6, mark.Y - 2, mark.X + 9, mark.Y + 5);
+                        g.DrawLine(red, mark.X, mark.Y + 5, mark.X + 8, mark.Y + 2);
+                    }
+                    DrawBandage(g, red, 115, 66, -12);
+                    DrawBandage(g, red, 65, 132, -22);
+                    DrawBandage(g, red, 171, 134, 18);
+                }
+            }
+        }
+        private static void DrawBandage(Graphics g, Pen red, float x, float y, float angle)
+        {
+            GraphicsState transform = g.Save();
+            g.TranslateTransform(x, y); g.RotateTransform(angle);
+            using (GraphicsPath strip = PetWindow.Rounded(new RectangleF(-14,-5.5f,28,11), 3))
+            using (Brush plaster = new SolidBrush(Color.FromArgb(234,199,156)))
+            using (Brush pad = new SolidBrush(Color.FromArgb(248,228,200)))
+            using (Brush dots = new SolidBrush(Color.FromArgb(161,128,103)))
+            using (Pen border = new Pen(Color.FromArgb(158,116,92), .9f))
+            {
+                g.DrawLine(red, -18, -1, 18, 1);
+                g.FillPath(plaster, strip); g.DrawPath(border, strip);
+                g.FillRectangle(pad, -5,-4.5f,10,9);
+                g.FillEllipse(dots, -10,-2,1.5f,1.5f); g.FillEllipse(dots, 9,1,1.5f,1.5f);
+            }
+            g.Restore(transform);
+        }
+        private static void DrawAccessory(Graphics g, string accessory)
+        {
+            if (accessory == "none") return;
+            using (Pen ink = new Pen(Color.FromArgb(91,68,97), 1.4f))
+            {
+                if (accessory == "bow")
+                {
+                    using (GraphicsPath ribbon = new GraphicsPath())
+                    using (Brush rose = new SolidBrush(Color.FromArgb(187,130,160)))
+                    using (Brush knot = new SolidBrush(Color.FromArgb(227,174,194)))
+                    {
+                        ribbon.AddBezier(120,164, 112,161, 102,151, 99,157);
+                        ribbon.AddBezier(99,157, 96,165, 96,177, 101,175);
+                        ribbon.AddBezier(101,175, 111,173, 117,167, 120,166);
+                        ribbon.CloseFigure();
+                        ribbon.AddBezier(120,164, 127,162, 138,151, 141,158);
+                        ribbon.AddBezier(141,158, 144,166, 144,178, 138,176);
+                        ribbon.AddBezier(138,176, 128,173, 123,168, 120,166);
+                        ribbon.CloseFigure();
+                        g.FillPath(rose,ribbon); g.DrawPath(ink,ribbon);
+                        g.FillEllipse(knot,115,160,10,11); g.DrawEllipse(ink,115,160,10,11);
+                    }
+                }
+                else if (accessory == "tie")
+                {
+                    Point[] blade = {new Point(118,166),new Point(124,166),new Point(129,185),new Point(120,193),new Point(113,185)};
+                    Point[] knot = {new Point(113,160),new Point(127,160),new Point(123,168),new Point(117,168)};
+                    using (Brush plum = new SolidBrush(Color.FromArgb(136,114,164)))
+                    using (Brush lilac = new SolidBrush(Color.FromArgb(167,139,185)))
+                    using (Pen stripe = new Pen(Color.FromArgb(213,196,222), 1.5f))
+                    {
+                        g.FillPolygon(plum, blade); g.DrawPolygon(ink, blade);
+                        g.DrawLine(stripe,117,177,124,173); g.DrawLine(stripe,115,184,126,179);
+                        g.FillPolygon(lilac,knot); g.DrawPolygon(ink,knot);
+                    }
+                }
+            }
+        }
+        public void Dispose()
+        {
+            foreach (Bitmap image in images.Values) image.Dispose();
+            foreach (Bitmap image in portraits.Values) image.Dispose();
+            images.Clear(); portraits.Clear();
+        }
     }
 
     internal sealed class CompanionContext : ApplicationContext
@@ -282,7 +522,11 @@ namespace PawShift
         public void PetEyes() { HappyUntil = Now + 2.1; }
         public void Pat(string id, double maximumDeadline = Double.MaxValue)
         {
-            if (Store.Pat(id, Pets.Now, maximumDeadline))
+            int before = Store.Affinity(id);
+            bool healed = Store.Pat(id, Pets.Now, maximumDeadline);
+            if (before < 100 && Store.Affinity(id) == 100)
+                Notice = Pets.Name(id) + " unlocked the bow and necktie!";
+            else if (healed)
                 Notice = Store.Remaining(id, Pets.Now) > 0 ? Pets.Name(id) + " feels better. Five minutes less to heal." : Pets.Name(id) + " is all healed!";
             House.RefreshState();
         }
@@ -310,7 +554,8 @@ namespace PawShift
         }
         public void Quit()
         {
-            if (Quitting) return; Quitting = true; timer.Stop();
+            if (Quitting) return;
+            Pet.CommitPendingPat(); Quitting = true; timer.Stop();
             Pet.SavePosition(); Store.Save(); tray.Visible = false; tray.Dispose();
             House.Close(); Pet.Close(); timer.Dispose(); Art.Dispose(); ExitThread();
         }
@@ -417,7 +662,7 @@ namespace PawShift
                         if (actor.Swat) pose = injured ? "injuredSwat" : "swat";
                         if (happy) pose = injured ? "injuredHappy" : "happy";
                         app.Art.Draw(g, actor.ID, pose, actor.Bounds, actor.Mirror,
-                            (mx - actor.X - 120) / 180, (my - 165) / 180);
+                            (mx - actor.X - 120) / 180, (my - 165) / 180, app.Store.Accessory(actor.ID));
                     }
                     SavedTransition tr = app.Store.Data.transition;
                     if (tr != null)
@@ -483,7 +728,7 @@ namespace PawShift
         {
             patTimer.Stop(); pendingPatActor = null;
         }
-        private void CommitPendingPat()
+        internal void CommitPendingPat()
         {
             patTimer.Stop(); string id = pendingPatActor; pendingPatActor = null;
             if (id == null || app.Quitting) return;
@@ -544,10 +789,8 @@ namespace PawShift
             // A body single click waits for the system's double-click window.
             app.Store.Update(Pets.Now);
             double deadline;
-            if (app.Store.Data.recoveryUntil.TryGetValue(target, out deadline) && deadline > Pets.Now)
-            {
-                pendingPatActor = target; pendingPatDeadline = deadline; patTimer.Start();
-            }
+            app.Store.Data.recoveryUntil.TryGetValue(target, out deadline);
+            pendingPatActor = target; pendingPatDeadline = deadline; patTimer.Start();
         }
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
@@ -583,7 +826,7 @@ namespace PawShift
                 TextRenderer.DrawText(g, Pets.Cat(ID) ? "CAT" : "DOG", small, new Point(13, 11), Color.FromArgb(136, 112, 156));
                 if (active) TextRenderer.DrawText(g, "ON DUTY", small, new Rectangle(Width - 80, 11, 68, 16), Color.FromArgb(136, 112, 156), TextFormatFlags.Right);
                 float h = Math.Max(80, Height - 83); float w = h * 240 / 250;
-                app.Art.Draw(g, ID, remaining > 0 ? "injured" : "idle", new RectangleF((Width - w) / 2, 27, w, h), false, 0, 0);
+                app.Art.Draw(g, ID, remaining > 0 ? "injured" : "idle", new RectangleF((Width - w) / 2, 27, w, h), false, 0, 0, app.Store.Accessory(ID));
                 TextRenderer.DrawText(g, Pets.Name(ID), name, new Rectangle(4, Height - 57, Width - 8, 22), Color.FromArgb(71, 57, 79), TextFormatFlags.HorizontalCenter);
                 TextRenderer.DrawText(g, Pets.Breed(ID), small, new Rectangle(4, Height - 35, Width - 8, 17), Color.FromArgb(119, 104, 132), TextFormatFlags.HorizontalCenter);
                 TextRenderer.DrawText(g, remaining > 0 ? "Healing " + Pets.Countdown(remaining) : active ? "Here for you" : "Click to take a shift", small, new Rectangle(4, Height - 19, Width - 8, 16), Color.FromArgb(134, 117, 147), TextFormatFlags.HorizontalCenter);
@@ -599,6 +842,10 @@ namespace PawShift
         private readonly List<PetCard> cards = new List<PetCard>();
         private readonly Button hide = new Button();
         private readonly TrackBar size = new TrackBar();
+        private readonly Label affinity = new Label();
+        private readonly ComboBox accessory = new ComboBox();
+        private readonly Button choosePhoto, removePhoto;
+        private readonly string[] accessories = { "none", "bow", "tie" };
         public HouseWindow(CompanionContext context)
         {
             app = context; Text = "PawShift / Pet house"; BackColor = Color.FromArgb(242, 237, 250);
@@ -615,6 +862,22 @@ namespace PawShift
             grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50)); grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
             foreach (string id in Pets.IDs) { PetCard card = new PetCard(app, id); cards.Add(card); grid.Controls.Add(card); }
             layout.Controls.Add(grid);
+            affinity.AutoSize = true; affinity.Margin = new Padding(0, 5, 0, 0); layout.Controls.Add(affinity);
+            FlowLayoutPanel wardrobe = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 4, 0, 3) };
+            wardrobe.Controls.Add(Label("Accessory", 9, FontStyle.Regular));
+            accessory.DropDownStyle = ComboBoxStyle.DropDownList; accessory.Width = 84; accessory.AccessibleName = "Accessory";
+            accessory.Items.AddRange(new object[] { "None", "Bow", "Necktie" });
+            accessory.SelectionChangeCommitted += delegate
+            {
+                if (accessory.SelectedIndex >= 0 && app.Store.Data.transition == null)
+                    app.Store.SetAccessory(app.Store.Data.currentID, accessories[accessory.SelectedIndex]);
+                RefreshState();
+            };
+            wardrobe.Controls.Add(accessory);
+            choosePhoto = Button("Choose photo...", delegate { ChangePhoto(false); });
+            removePhoto = Button("Remove photo", delegate { ChangePhoto(true); });
+            wardrobe.Controls.Add(choosePhoto); wardrobe.Controls.Add(removePhoto); layout.Controls.Add(wardrobe);
+            layout.Controls.Add(Label("Choose a centered, front-facing JPEG or PNG. The cropped copy stays on your drive.", 8, FontStyle.Regular));
             notice.AutoSize = true; notice.MaximumSize = new Size(590, 0); notice.Margin = new Padding(0, 4, 0, 7); layout.Controls.Add(notice);
             Label rules = Label("Same species: a paw bump. First dog swat: a 3-hour wound.\nEach later swat or gentle click while injured removes 5 minutes.\nInjured cats can still join you; reaching zero heals them immediately.", 9, FontStyle.Regular); rules.ForeColor = Color.FromArgb(119, 104, 132); layout.Controls.Add(rules);
             FlowLayoutPanel options = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 8, 0, 0) };
@@ -633,11 +896,48 @@ namespace PawShift
         }
         private static Label Label(string text, float fontSize, FontStyle style) { return new Label { Text = text, AutoSize = true, Font = new Font("Comic Sans MS", fontSize, style), Margin = new Padding(0, 3, 0, 5) }; }
         private static Button Button(string text, EventHandler action) { Button b = new Button { Text = text, AutoSize = true, FlatStyle = FlatStyle.System }; b.Click += action; return b; }
+        private void ChangePhoto(bool remove)
+        {
+            if (app.Store.Data.transition != null) return;
+            string id = app.Store.Data.currentID;
+            try
+            {
+                if (remove) app.Art.RemovePhoto(id);
+                else
+                {
+                    using (OpenFileDialog picker = new OpenFileDialog())
+                    {
+                        picker.Title = "Choose a front-facing photo for " + Pets.Name(id);
+                        picker.Filter = "Pet photos (*.jpg;*.jpeg;*.png)|*.jpg;*.jpeg;*.png";
+                        picker.RestoreDirectory = true;
+                        if (picker.ShowDialog(this) != DialogResult.OK) return;
+                        app.Art.ImportPhoto(id, picker.FileName);
+                    }
+                }
+                app.Notice = Pets.Name(id) + (remove ? " is back to the original doodle." : " is wearing your photo.");
+            }
+            catch (Exception ex)
+            {
+                if (!Artwork.IsPhotoError(ex)) throw;
+                string detail = ex is InvalidDataException ? ex.Message : "Check the image and make sure the portable folder is writable.";
+                MessageBox.Show(this, detail, remove ? "Could not remove photo" : "Could not use this photo", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            RefreshState();
+        }
         public void RefreshState()
         {
             if (IsDisposed) return;
             active.Text = app.Hidden ? "Your desktop companion is hidden." : Pets.Name(app.Store.Data.currentID) + " is keeping you company.";
             notice.Text = app.Notice; error.Text = app.Store.Error ?? ""; error.Visible = app.Store.Error != null; hide.Text = app.Hidden ? "Show pet" : "Hide pet";
+            string id = app.Store.Data.currentID;
+            int points = app.Store.Affinity(id);
+            affinity.Text = Pets.Name(id) + "  /  Affinity " + points + "/100" +
+                (points == 100 ? "  /  Bow and necktie unlocked" : "  /  +5 per pat. Bow and necktie unlock at 100.");
+            bool ready = app.Store.Data.transition == null;
+            accessory.Enabled = ready && points == 100;
+            int selection = Array.IndexOf(accessories, app.Store.Accessory(id));
+            if (accessory.SelectedIndex != selection) accessory.SelectedIndex = selection;
+            choosePhoto.Enabled = ready; removePhoto.Enabled = ready && app.Art.HasPortrait(id);
             foreach (PetCard card in cards) { card.Enabled = app.Store.Data.transition == null; card.Invalidate(); }
         }
     }

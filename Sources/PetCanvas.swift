@@ -83,7 +83,8 @@ final class PetCanvas: NSView {
                 let point = convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
                 pose.gaze = CGPoint(x: max(-1, min(1, (point.x / c.scale - actor.rect.midX) / 180)), y: max(-1, min(1, (point.y / c.scale - actor.rect.minY - 105) / 180)))
             }
-            PetRenderer.draw(PetAppearance(rawValue: actor.id.rawValue)!, in: actor.rect, pose: pose)
+            PetRenderer.draw(PetAppearance(rawValue: actor.id.rawValue)!, in: actor.rect, pose: pose,
+                             portrait: c.portraits.image(for: actor.id), accessory: c.store.accessory(for: actor.id))
         }
 
         if let tr = c.store.transition {
@@ -178,10 +179,14 @@ final class PetCanvas: NSView {
         if dragged { c.constrainPosition(); return }
         if pressedEye { c.petEyes(); c.pat(pet); return }
         // Keep an ordinary double-click available for opening the clubhouse.
-        guard let originalDeadline = c.store.recoveryDates[pet], originalDeadline > Date() else { return }
+        let originalDeadline = c.store.recoveryDates[pet]
         let pat = DispatchWorkItem { [weak c] in
-            guard let c, let deadline = c.store.recoveryDates[pet], deadline <= originalDeadline else { return }
-            c.pat(pet)
+            guard let c else { return }
+            // A handover may start a new injury while waiting for a second click.
+            let sameInjury = originalDeadline.map { before in
+                c.store.recoveryDates[pet].map { $0 <= before } ?? false
+            } ?? false
+            c.pat(pet, canShortenRecovery: sameInjury)
         }
         pendingBodyPat = pat
         DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: pat)

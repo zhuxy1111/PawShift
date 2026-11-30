@@ -263,7 +263,7 @@ do {
     check(reopened.recoveryDates[.whiteCat] == time(10_502), "A pat reduction is persisted")
     for _ in 2...36 { check(reopened.pat(.whiteCat, now: time(2)), "Each of 36 pats counts once") }
     check(reopened.recoveryDates[.whiteCat] == nil, "Thirty-six pats completely heal a new three-hour injury")
-    check(!reopened.pat(.whiteCat, now: time(2)), "Additional pats after healing have no effect")
+    check(!reopened.pat(.whiteCat, now: time(2)), "Additional pats after healing report no injury reduction")
     check(reopened.remainingRecovery(for: .whiteCat, now: time(2)) == 0, "Recovery never becomes negative")
     let healed = PetStore(defaults: defaults, now: time(2))
     check(healed.recoveryDates[.whiteCat] == nil, "Healing through pats survives relaunch")
@@ -351,4 +351,44 @@ do {
     check(store.recoveryDates[.whiteCat] == nil, "Overdue injury is cleaned up by pat")
 }
 
-print("PASS: \(assertionCount) checks — handoffs, repeat impacts, pats, deadlines and portable persistence")
+// An older save with an active injury gains affinity and wardrobe defaults on first use.
+do {
+    let (store, defaults) = freshStore()
+    store.requestSwitch(to: .collie, now: epoch)
+    store.update(now: time(5))
+    let before = defaults.data(forKey: PetStore.storageKey)!
+    var legacy = try JSONSerialization.jsonObject(with: before) as! [String: Any]
+    legacy.removeValue(forKey: "affinityPoints")
+    legacy.removeValue(forKey: "wornAccessories")
+    defaults.set(try JSONSerialization.data(withJSONObject: legacy), forKey: PetStore.storageKey)
+    let migrated = PetStore(defaults: defaults, now: time(6))
+    check(migrated.currentID == .collie && migrated.recoveryDates[.whiteCat] == time(10_802), "Older state retains pet and healing deadline")
+    check(migrated.affinity(for: .whiteCat) == 0 && migrated.accessory(for: .whiteCat) == .none, "Existing pets start with zero affinity and no accessory")
+    check(migrated.affinity(for: .collie) == 0, "Dog handovers earn no affinity")
+    migrated.setAccessory(.bow, for: .collie)
+    check(migrated.accessory(for: .collie) == .none, "Accessories start locked")
+    check(!migrated.pat(.collie, now: time(6)), "Healthy pet does not claim a healing reduction")
+    check(migrated.affinity(for: .collie) == 5, "One healthy pat earns five points")
+    check(migrated.pat(.whiteCat, now: time(6)), "An injured cat still heals when patted")
+    check(migrated.affinity(for: .whiteCat) == 5, "An injured pat earns five points")
+    check(!migrated.pat(.whiteCat, now: time(6), canShortenRecovery: false), "A delayed pat never heals an injury that began after the click")
+    check(migrated.affinity(for: .whiteCat) == 10, "The delayed body pat still earns affinity")
+    for _ in 1..<19 { migrated.pat(.collie, now: time(6)) }
+    check(migrated.affinity(for: .collie) == 95, "Nineteen pats give 95 affinity")
+    migrated.setAccessory(.tie, for: .collie)
+    check(migrated.accessory(for: .collie) == .none, "Accessories remain locked at 95")
+    migrated.pat(.collie, now: time(6))
+    check(migrated.affinity(for: .collie) == 100, "The twentieth pat unlocks the wardrobe")
+    migrated.setAccessory(.bow, for: .collie)
+    check(migrated.accessory(for: .collie) == .bow, "Bow can be equipped at 100")
+    migrated.pat(.collie, now: time(6))
+    check(migrated.affinity(for: .collie) == 100 && migrated.affinity(for: .whiteCat) == 10, "Affinity caps independently per pet")
+    let reopened = PetStore(defaults: defaults, now: time(7))
+    check(reopened.affinity(for: .collie) == 100 && reopened.accessory(for: .collie) == .bow, "Affinity and equipment survive relaunch")
+    reopened.setAccessory(.tie, for: .collie)
+    check(reopened.accessory(for: .collie) == .tie && reopened.accessory(for: .whiteCat) == .none, "Necktie can replace bow without changing the cat")
+    reopened.setAccessory(.none, for: .collie)
+    check(PetStore(defaults: defaults, now: time(7)).accessory(for: .collie) == .none, "Removing the accessory persists")
+}
+
+print("PASS: \(assertionCount) checks — handoffs, pats, healing, affinity, accessories and persistence")

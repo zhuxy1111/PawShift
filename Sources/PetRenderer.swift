@@ -42,7 +42,8 @@ struct PetRenderer {
         }
     }
 
-    static func draw(_ appearance: PetAppearance, in rect: CGRect, pose: PetPose) {
+    static func draw(_ appearance: PetAppearance, in rect: CGRect, pose: PetPose,
+                     portrait: NSImage? = nil, accessory: PetAccessory = .none) {
         guard rect.width > 0, rect.height > 0, let context = NSGraphicsContext.current?.cgContext else { return }
         let s = min(rect.width / 240, rect.height / 250)
         context.saveGState()
@@ -76,11 +77,12 @@ struct PetRenderer {
         // Breathing moves the head by less than a pixel, preserving eye hit areas.
         context.translateBy(x: 0, y: CGFloat(sin(pose.time * 2.1)) * 0.75)
         ears(appearance, palette: p)
-        head(appearance, palette: p)
+        head(appearance, palette: p, portrait: portrait)
         doodleFur(appearance, palette: p)
-        face(appearance, palette: p, pose: pose)
+        face(appearance, palette: p, pose: pose, hasPortrait: portrait != nil)
         context.restoreGState()
 
+        neckwear(accessory)
         keyboard(pose)
         frontPaws(appearance, palette: p, pose: pose)
         if pose.happy { happyEffects(time: pose.time) }
@@ -182,7 +184,7 @@ struct PetRenderer {
         }
     }
 
-    private static func head(_ kind: PetAppearance, palette p: Palette) {
+    private static func head(_ kind: PetAppearance, palette p: Palette, portrait: NSImage?) {
         let h = shape { q in
             q.move(to: CGPoint(x: 52, y: 94))
             q.curve(to: CGPoint(x: 118, y: 49), controlPoint1: CGPoint(x: 58, y: 63), controlPoint2: CGPoint(x: 82, y: 42))
@@ -196,6 +198,20 @@ struct PetRenderer {
             q.close()
         }
         gradient(h, top: p.light, bottom: p.fur, outline: p.outline)
+        if let portrait {
+            NSGraphicsContext.saveGraphicsState()
+            h.addClip()
+            let bounds = h.bounds
+            let scale = max(bounds.width / portrait.size.width, bounds.height / portrait.size.height)
+            let size = CGSize(width: portrait.size.width * scale, height: portrait.size.height * scale)
+            let rect = CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                              width: size.width, height: size.height)
+            portrait.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1,
+                          respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+            NSGraphicsContext.restoreGraphicsState()
+            sketchOutline(h, color: p.outline, width: 2.1)
+            return
+        }
         if kind == .samoyed {
             // Side tufts and forehead fluff identify the Samoyed silhouette.
             let fluff = shape { q in
@@ -264,18 +280,23 @@ struct PetRenderer {
         }
     }
 
-    private static func face(_ kind: PetAppearance, palette p: Palette, pose: PetPose) {
+    private static func face(_ kind: PetAppearance, palette p: Palette, pose: PetPose, hasPortrait: Bool) {
         let dark = color(kind == .blackCat ? 0x171720 : 0x33313B)
-        if !kind.isCat {
-            ellipse(88, 116, 64, 35, color: p.muzzle)
-        } else {
-            ellipse(99, 118, 27, 24, color: p.muzzle)
-            ellipse(114, 118, 27, 24, color: p.muzzle)
+        if !hasPortrait {
+            if !kind.isCat {
+                ellipse(88, 116, 64, 35, color: p.muzzle)
+            } else {
+                ellipse(99, 118, 27, 24, color: p.muzzle)
+                ellipse(114, 118, 27, 24, color: p.muzzle)
+            }
         }
         let blink = pose.time.truncatingRemainder(dividingBy: 5.1) > 4.96
         let closed = pose.happy || blink
         for x: CGFloat in [87, 153] {
             if closed {
+                if hasPortrait {
+                    ellipse(x - 14, 94, 28, 23, color: p.light.withAlphaComponent(0.88))
+                }
                 let smile = NSBezierPath()
                 smile.move(to: CGPoint(x: x - 11, y: 108))
                 smile.curve(to: CGPoint(x: x + 11, y: 108), controlPoint1: CGPoint(x: x - 6, y: pose.happy ? 97 : 113), controlPoint2: CGPoint(x: x + 6, y: pose.happy ? 97 : 113))
@@ -354,6 +375,42 @@ struct PetRenderer {
             stroke([(151, 69), (155, 76)], scratch, width: 2)
             stroke([(157, 67), (161, 74)], scratch, width: 2)
             stroke([(152, 73), (161, 70)], scratch, width: 1.1)
+        }
+    }
+
+    private static func neckwear(_ accessory: PetAccessory) {
+        switch accessory {
+        case .none: return
+        case .bow:
+            let ribbon = color(0xBB82A0)
+            let ink = color(0x644B61)
+            let wing = shape { q in
+                q.move(to: CGPoint(x: 120, y: 164))
+                q.curve(to: CGPoint(x: 100, y: 156), controlPoint1: CGPoint(x: 113, y: 161), controlPoint2: CGPoint(x: 104, y: 153))
+                q.curve(to: CGPoint(x: 99, y: 174), controlPoint1: CGPoint(x: 97, y: 158), controlPoint2: CGPoint(x: 96, y: 170))
+                q.curve(to: CGPoint(x: 120, y: 166), controlPoint1: CGPoint(x: 103, y: 178), controlPoint2: CGPoint(x: 114, y: 169))
+                q.close()
+            }
+            fill(wing, ribbon, outline: ink, line: 1.4)
+            mirror(offsetY: 1) { fill(wing, ribbon, outline: ink, line: 1.4) }
+            stroke([(104, 162), (114, 165), (105, 170)], color(0x855D78), width: 1)
+            mirror(offsetY: 1) { stroke([(104, 162), (114, 165), (105, 170)], color(0x855D78), width: 1) }
+            pill(115, 161, 10, 10, radius: 3, fill: color(0xE3AEC2), outline: ink, line: 1.3)
+        case .tie:
+            let ink = color(0x554363)
+            let blade = shape { q in
+                q.move(to: CGPoint(x: 118, y: 166)); q.line(to: CGPoint(x: 124, y: 166))
+                q.line(to: CGPoint(x: 129, y: 185)); q.line(to: CGPoint(x: 120, y: 193))
+                q.line(to: CGPoint(x: 113, y: 185)); q.close()
+            }
+            fill(blade, color(0x8872A4), outline: ink, line: 1.4)
+            stroke([(117, 177), (124, 173)], color(0xD5C4DE), width: 1.6)
+            stroke([(115, 184), (126, 179)], color(0xD5C4DE), width: 1.6)
+            let knot = shape { q in
+                q.move(to: CGPoint(x: 113, y: 160)); q.line(to: CGPoint(x: 127, y: 160))
+                q.line(to: CGPoint(x: 123, y: 168)); q.line(to: CGPoint(x: 117, y: 168)); q.close()
+            }
+            fill(knot, color(0xA78BB9), outline: ink, line: 1.3)
         }
     }
 

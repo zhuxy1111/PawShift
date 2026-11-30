@@ -81,6 +81,8 @@ enum SwitchResult {
 final class PetStore {
     static let recoveryDuration: TimeInterval = 3 * 60 * 60
     static let careReduction: TimeInterval = 5 * 60
+    static let maximumAffinity = 100
+    static let affinityPerPat = 5
     static let storageKey = "PawShift.state.v1"
 
     private struct SavedState: Codable {
@@ -89,12 +91,16 @@ final class PetStore {
         var transition: Transition?
         var autoReturn: Bool
         var pendingAutoReturnID: PetID?
+        var affinityPoints: [String: Int]?
+        var wornAccessories: [String: String]?
     }
 
     private let defaults: UserDefaults
     private let stateURL: URL?
     private var automaticReturn = false
     private var pendingAutoReturnID: PetID?
+    private var affinityPoints: [String: Int] = [:]
+    private var wornAccessories: [String: String] = [:]
     private(set) var currentID: PetID = .whiteCat
     private(set) var recoveryDates: [PetID: Date] = [:]
     private(set) var transition: Transition?
@@ -138,6 +144,8 @@ final class PetStore {
                 transition = saved.transition
                 automaticReturn = saved.autoReturn
                 pendingAutoReturnID = saved.pendingAutoReturnID
+                affinityPoints = (saved.affinityPoints ?? [:]).mapValues { min(Self.maximumAffinity, max(0, $0)) }
+                wornAccessories = saved.wornAccessories ?? [:]
             } catch {
                 if stateURL != nil {
                     persistenceError = "Portable pet data is invalid. Starting with the default pet."
@@ -154,6 +162,20 @@ final class PetStore {
         return max(0, deadline.timeIntervalSince(now))
     }
 
+    func affinity(for id: PetID) -> Int { affinityPoints[id.rawValue] ?? 0 }
+
+    func accessory(for id: PetID) -> PetAccessory {
+        guard affinity(for: id) == Self.maximumAffinity, let value = wornAccessories[id.rawValue]
+        else { return .none }
+        return PetAccessory(rawValue: value) ?? .none
+    }
+
+    func setAccessory(_ accessory: PetAccessory, for id: PetID) {
+        guard affinity(for: id) == Self.maximumAffinity, self.accessory(for: id) != accessory else { return }
+        wornAccessories[id.rawValue] = accessory.rawValue
+        save()
+    }
+
     @discardableResult
     func requestSwitch(to id: PetID, now: Date = Date()) -> SwitchResult {
         var changed = advance(now: now)
@@ -168,13 +190,17 @@ final class PetStore {
         return .started(next)
     }
 
-    /// A single completed click reduces only an existing injury. Callers exclude
-    /// drags/double-clicks and must call this once, whether the eye or body was hit.
+    /// A user pat earns affinity and can shorten an existing injury. The return
+    /// value reports healing only, so a healthy pet never shows recovery feedback.
     @discardableResult
-    func pat(_ id: PetID, now: Date = Date()) -> Bool {
+    func pat(_ id: PetID, now: Date = Date(), canShortenRecovery: Bool = true) -> Bool {
         var changed = advance(now: now)
         defer { if changed { save() } }
-        guard let deadline = recoveryDates[id], deadline > now else { return false }
+        if affinity(for: id) < Self.maximumAffinity {
+            affinityPoints[id.rawValue] = min(Self.maximumAffinity, affinity(for: id) + Self.affinityPerPat)
+            changed = true
+        }
+        guard canShortenRecovery, let deadline = recoveryDates[id], deadline > now else { return false }
         let reduced = deadline.addingTimeInterval(-Self.careReduction)
         if reduced <= now { recoveryDates.removeValue(forKey: id) }
         else { recoveryDates[id] = reduced }
@@ -240,7 +266,8 @@ final class PetStore {
     private func save() {
         let state = SavedState(currentID: currentID, recoveryDates: recoveryDates,
                                transition: transition, autoReturn: automaticReturn,
-                               pendingAutoReturnID: pendingAutoReturnID)
+                               pendingAutoReturnID: pendingAutoReturnID,
+                               affinityPoints: affinityPoints, wornAccessories: wornAccessories)
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
